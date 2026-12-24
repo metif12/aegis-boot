@@ -4,7 +4,7 @@ module core
 fn test_paging_indices() {
 	v := u64(0xffffffff80001234)
 	assert pml4_index(v) == 511
-	assert pdpt_index(v) == 255
+	assert pdpt_index(v) == 510
 	assert pd_index(v) == 0
 	assert pt_index(v) == 1
 	h := u64(0xffff800000003000)

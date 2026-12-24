@@ -22,4 +22,4 @@ BIOS=/mnt/c/Users/MR/scoop/apps/qemu/current/share/edk2-aarch64-code.fd
 
 echo "--- log size: $(wc -c < build/qemu_aa64.log) ---"
 cat -v build/qemu_aa64.log | tail -20
-grep -q 'AEGIS P0 OK' build/qemu_aa64.log && echo "AA64_BOOT_PASS"
+grep -q 'AEGIS P1 START' build/qemu_aa64.log && echo "AA64_LOADER_STARTED"

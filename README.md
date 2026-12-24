@@ -38,7 +38,8 @@ addons, so they add breadth without enlarging the authenticated attack surface.
 - [x] Research and design (P0 planning complete)
 - [x] P0: V → UEFI PE spike for both architectures (both boot in QEMU/OVMF)
 - [x] P0 host parser tests (`v test src/core`)
-- [ ] P1: core loader + `loom` handoff in QEMU/OVMF
+- [x] P1: x86_64 core loader boots `loom` in QEMU/OVMF (aarch64 loader starts)
+- [ ] P1: aarch64 handoff, SMP AP startup, full Limine rev 6 features
 - [ ] P2: signed manifest, TPM measurements, anti-rollback
 - [ ] P3: BLS/UKI, Multiboot2, chainload, signed UX module
 - [ ] P4: fuzzing CI, signed addon ABI, extra filesystems

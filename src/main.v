@@ -17,6 +17,7 @@ fn C.aegis_copy(dest u64, src u64, len u64)
 fn C.aegis_zero(dest u64, len u64)
 fn C.aegis_fail(code u64, value u64)
 fn C.aegis_bsp_lapic_id() u32
+fn C.aegis_vheap_init(base u64, size u64)
 
 const hhdm_offset = u64(0xffff800000000000)
 const page_size = u64(4096)
@@ -25,7 +26,7 @@ const max_entries = 512
 const max_segs = 16
 const max_kernel_pages = 16384
 
-// "\loom.elf\0" - P1 fixed test payload; P2 replaces this with the signed manifest.
+// "\loom.elf\0" - P1 fixed payload; P2 replaces this with the signed manifest.
 const kernel_path = [
 	u8(92),
 	u8(108),
@@ -77,9 +78,6 @@ const msg_loaded = [
 	u8(10),
 	u8(0),
 ]! // "AEGIS ELF loaded\n"
-const msg_map = [u8(77), u8(65), u8(80), u8(61), u8(10), u8(0)]! // "MAP=\n"
-const msg_ram = [u8(82), u8(65), u8(77), u8(61), u8(10), u8(0)]! // "RAM=\n"
-const msg_kpages = [u8(75), u8(80), u8(61), u8(10), u8(0)]! // "KP=\n"
 const msg_handoff = [
 	u8(65),
 	u8(69),
@@ -111,24 +109,6 @@ const msg_aegis_ver = [
 	u8(49),
 	u8(0),
 ]! // "0.1"
-const hex_digits = [
-	u8(48),
-	u8(49),
-	u8(50),
-	u8(51),
-	u8(52),
-	u8(53),
-	u8(54),
-	u8(55),
-	u8(56),
-	u8(57),
-	u8(97),
-	u8(98),
-	u8(99),
-	u8(100),
-	u8(101),
-	u8(102),
-]!
 
 __global (
 	g_pt_base u64
@@ -150,16 +130,6 @@ struct MemEntry {
 
 fn puts(ptr &u8, len u64) {
 	C.aegis_puts_ascii(ptr, len)
-}
-
-fn put_hex(value u64) {
-	mut buf := [u8(48), u8(120), u8(0), u8(0), u8(0), u8(0), u8(0), u8(0), u8(0), u8(0), u8(0),
-		u8(0), u8(0), u8(0), u8(0), u8(0), u8(0), u8(0), u8(10), u8(0)]!
-	for i := u64(0); i < 16; i++ {
-		nib := (value >> ((15 - i) * 4)) & 0xf
-		buf[2 + i] = hex_digits[nib]
-	}
-	puts(unsafe { &buf[0] }, 19)
 }
 
 fn alloc_pages(pages u64) u64 {
@@ -266,10 +236,10 @@ fn emit_mem_entry(mut entries &[max_entries]MemEntry, mut count &u64, base u64, 
 	if size == 0 {
 		return
 	}
-	if *count >= max_entries {
-		C.aegis_fail(0x30, *count)
-	}
 	unsafe {
+		if *count >= max_entries {
+			C.aegis_fail(0x30, *count)
+		}
 		entries[*count] = MemEntry{ base: base, size: size, @type: @type }
 		*count = *count + 1
 	}
@@ -297,6 +267,8 @@ fn wait_forever() {
 @[export: 'aegis_main']
 pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 	puts(unsafe { &msg_start[0] }, 15)
+	// Pre-reserve V's heap so no UEFI boot services are needed after EBS.
+	C.aegis_vheap_init(alloc_pages(64), 64 * page_size)
 
 	// 1. Load the kernel ELF from the ESP via UEFI Simple File System Protocol.
 	mut file_size := u64(0)
@@ -320,7 +292,6 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 	}
 	kbase := alloc_pages(kernel_pages + 2)
 	puts(unsafe { &msg_loaded[0] }, 17)
-	put_hex(kbase)
 
 	// 2. Copy PT_LOAD segments and zero their BSS tails.
 	mut segs := [max_segs]Seg{}
@@ -353,6 +324,7 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 		}
 		seg_count++
 	}
+
 	// 3. Scan Limine requests in the loaded kernel image.
 	mut discovered := [core.max_discovered]core.LimineDiscovered{}
 	req_count := core.scan_limine_requests(unsafe { &u8(file_addr) }, file_size, mut &discovered)
@@ -360,7 +332,7 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 		C.aegis_fail(0x16, u64(req_count))
 	}
 
-	// 4. Get the EFI memory map (used for HHDM mapping and Limine memmap).
+	// 4. Get the EFI memory map for HHDM sizing and later Limine conversion.
 	mut map_size := u64(65536)
 	mut map_buf := alloc_pool(map_size)
 	mut map_key := u64(0)
@@ -396,7 +368,7 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 		}
 	}
 
-	// 5. Build x86_64 page tables: kernel higher-half + HHDM.
+	// 5. Build x86_64 page tables: kernel higher-half, HHDM, identity map.
 	g_pt_base = alloc_pages(max_pt_pages)
 	g_pt_next = 0
 	pml4 := pt_alloc()
@@ -408,10 +380,16 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 		map_4k(pml4, vaddr, phys, (flags & core.pf_w) != 0, (flags & core.pf_x) != 0)
 		vaddr += page_size
 	}
+	// Limine base rev 2 HHDM covers low MMIO (e.g. LAPIC at 0xfee00000)
+	// as well as RAM, so map the full low 4 GiB plus all RAM at HHDM.
 	mut paddr := u64(0)
-	hhdm_end := core.align_up(ram_end, 2 * 1024 * 1024)
+	mut hhdm_end := core.align_up(ram_end, 2 * 1024 * 1024)
+	if hhdm_end < 0x100000000 {
+		hhdm_end = 0x100000000
+	}
 	for paddr < hhdm_end {
 		map_2m(pml4, hhdm_offset + paddr, paddr)
+		map_2m(pml4, paddr, paddr) // identity map for the handoff trampoline
 		paddr += 2 * 1024 * 1024
 	}
 
@@ -422,19 +400,22 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 
 	memmap_resp := alloc_pool(24)
 	memmap_entries := alloc_pool(max_entries * 24)
+	memmap_ptrs := alloc_pool(max_entries * 8)
 
 	smp_resp := alloc_pool(32)
-	smp_cpus := alloc_pool(32)
+	smp_cpus := alloc_pool(8) // array of pointers to limine_smp_info
+	smp_info := alloc_pool(32)
 	bsp_id := u64(C.aegis_bsp_lapic_id())
 	C.aegis_write64(smp_resp, 0) // revision
 	C.aegis_write64(smp_resp + 8, 0) // flags
 	C.aegis_write64(smp_resp + 12, bsp_id) // bsp_lapic_id (u32)
 	C.aegis_write64(smp_resp + 16, 1) // cpu_count
 	C.aegis_write64(smp_resp + 24, smp_cpus + hhdm_offset)
-	C.aegis_write64(smp_cpus, 0) // processor_id
-	C.aegis_write64(smp_cpus + 4, bsp_id) // lapic_id (u32)
-	C.aegis_write64(smp_cpus + 16, 0) // goto_address = 0
-	C.aegis_write64(smp_cpus + 24, 0) // extra_argument
+	C.aegis_write64(smp_cpus, smp_info + hhdm_offset)
+	C.aegis_write64(smp_info, 0) // processor_id
+	C.aegis_write64(smp_info + 4, bsp_id) // lapic_id (u32)
+	C.aegis_write64(smp_info + 16, 0) // goto_address = 0
+	C.aegis_write64(smp_info + 24, 0) // extra_argument
 
 	info_resp := alloc_pool(24)
 	C.aegis_write64(info_resp, 0)
@@ -482,24 +463,32 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 		}
 	}
 
-	// 7. Exit boot services. No boot services or ConOut calls after this point.
+	// 7. Print diagnostics, then refresh the memory map as the very last UEFI
+	// call before ExitBootServices (ConOut itself may allocate pool memory).
 	puts(unsafe { &msg_handoff[0] }, 14)
+	map_size = 65536
+	mut final_st := C.aegis_boot_get_memmap(&map_size, unsafe { &u8(map_buf) }, &map_key, &desc_size, &desc_version)
+	if final_st != 0 {
+		C.aegis_fail(0x1b, final_st)
+	}
 	mut exit_st := C.aegis_boot_exit(map_key)
 	if exit_st != 0 {
 		C.aegis_fail(0x1a, exit_st)
 	}
 
-	// 8. Convert the final EFI memory map to Limine entries (no allocations).
+	// 8. Convert the final EFI memory map to Limine entries (no UEFI calls).
 	mut entries := [max_entries]MemEntry{}
 	mut count := u64(0)
-	for i := u64(0); i < map_count; i++ {
+	final_count := map_size / desc_size
+	for i := u64(0); i < final_count; i++ {
 		desc := map_buf + i * desc_size
 		raw_type := u32(C.aegis_read64(desc) & 0xffffffff)
 		base := C.aegis_read64(desc + 8)
 		size := C.aegis_read64(desc + 24) * page_size
 		@type := core.efi_type_to_limine(raw_type, false)
-		if @type == core.memmap_usable && base < kbase + kernel_size && base + size > kbase {
-			// Split usable region around the loaded kernel image (no overlaps).
+		if base < kbase + kernel_size && base + size > kbase {
+			// Split any region overlapping the loaded kernel image so no
+			// usable/reclaimable entry overlaps the kernel entry.
 			if base < kbase {
 				emit_mem_entry(mut &entries, mut &count, base, kbase - base, @type)
 			}
@@ -516,13 +505,15 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 	for i := u64(0); i < count; i++ {
 		unsafe {
 			e := entries[i]
-			C.aegis_write64(memmap_entries + i * 24, e.base)
-			C.aegis_write64(memmap_entries + i * 24 + 8, e.size)
-			C.aegis_write64(memmap_entries + i * 24 + 16, e.@type)
+			slot := memmap_entries + i * 24
+			C.aegis_write64(slot, e.base)
+			C.aegis_write64(slot + 8, e.size)
+			C.aegis_write64(slot + 16, e.@type)
+			C.aegis_write64(memmap_ptrs + i * 8, slot + hhdm_offset)
 		}
 	}
 	C.aegis_write64(memmap_resp + 8, count)
-	C.aegis_write64(memmap_resp + 16, memmap_entries + hhdm_offset)
+	C.aegis_write64(memmap_resp + 16, memmap_ptrs + hhdm_offset)
 
 	// 9. Quiesce firmware interrupts and jump to the kernel.
 	C.aegis_quiesce_interrupts()

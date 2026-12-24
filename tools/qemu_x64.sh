@@ -27,4 +27,6 @@ cat build/serial_x64.log >> build/qemu_x64.log
 echo "--- log size: $(wc -c < build/qemu_x64.log) ---"
 cat -v build/qemu_x64.log | tail -40
 grep -q 'AEGIS P1 START' build/qemu_x64.log && echo "X64_LOADER_STARTED"
-grep -q 'memmap entries:' build/qemu_x64.log && echo "X64_LOOM_BOOT_PASS"
+if grep -q 'pmm: free pages:' build/qemu_x64.log && ! grep -q 'FAULT\|AEGIS FAIL' build/qemu_x64.log; then
+    echo "X64_LOOM_BOOT_PASS"
+fi

@@ -41,3 +41,22 @@ unconditional hosted header includes under `-nostdlibinc -isystem`.
 - The EFI memory map contains a 12 GiB `EfiReservedMemoryType` region starting
   at `0xfd00000000`; HHDM sizing must only consider RAM-bearing types (1..7),
   otherwise page-table allocation explodes.
+- `ExitBootServices` requires a **fresh** `MapKey`: every `AllocatePages`,
+  `AllocatePool`, and `ConOut->OutputString` call can invalidate the key, so the
+  final `GetMemoryMap` must be the last UEFI call before `ExitBootServices`.
+- Clearing `g_con_out` before `ExitBootServices` hides any EBS error; keep it
+  until EBS succeeds. This exposed `EFI_INVALID_PARAMETER` from a stale key.
+- Direct 16550A COM1 writes from the loader require clearing DLAB (LCR at
+  `0x3fb = 0x03`), because OVMF may leave the line control register in divisor
+  latch mode; otherwise debug bytes vanish while UEFI ConOut works fine.
+
+## Current P1 blocker (diagnosis in progress)
+
+After a fresh `GetMemoryMap` immediately before `ExitBootServices`, OVMF reports
+`#UD (Invalid Opcode)` at `RIP=0xB0000`, `CS=0x38` (firmware code selector),
+`RFLAGS=0x46` (interrupts disabled) during/after `ExitBootServices`. The
+trampoline address (`~0xdd2a860`) and PML4 (`~0xcc97000`) are printed before EBS,
+so the fault occurs in firmware context before our handoff trampoline runs.
+Next step: print the computed Limine request physical addresses to rule out a
+stray `aegis_write64` corrupting firmware memory, then verify the final memory
+map buffer size/key handling.

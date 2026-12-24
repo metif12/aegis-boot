@@ -58,7 +58,11 @@ fn build() ! {
 		for script in ['tools/qemu_x64.sh', 'tools/qemu_aa64.sh'] {
 			test_out := run(['wsl', '-e', 'bash', '${wroot}/${script}'])!
 			print(test_out)
-			marker := if script.contains('x64') { 'X64_BOOT_PASS' } else { 'AA64_BOOT_PASS' }
+			marker := if script.contains('x64') {
+				'X64_LOOM_BOOT_PASS'
+			} else {
+				'AA64_LOADER_STARTED'
+			}
 			if !test_out.contains(marker) {
 				return error('${script}: missing ${marker}')
 			}

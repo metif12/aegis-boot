@@ -43,7 +43,7 @@ extern const EFI_GUID aegis_guid_file_info;
 typedef struct EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL;
 
 struct EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL {
-    EFI_STATUS (*Reset)(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This);
+    EFI_STATUS (*Reset)(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This, BOOLEAN ExtendedVerification);
     EFI_STATUS (*OutputString)(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This, const CHAR16 *String);
     void *TestString;
     void *QueryMode;
@@ -223,5 +223,6 @@ void aegis_write64(uint64_t addr, uint64_t value);
 void aegis_copy(uint64_t dest, uint64_t src, uint64_t len);
 void aegis_zero(uint64_t dest, uint64_t len);
 void aegis_fail(uint64_t code, uint64_t value);
+void aegis_vheap_init(uint64_t base, uint64_t size);
 
 #endif

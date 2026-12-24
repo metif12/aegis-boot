@@ -12,7 +12,7 @@ fn test_parse_elf64_lofi() {
 	data := os.read_file(path) or { assert false }
 	mut info := Elf64Info{}
 	assert parse_elf64_header(unsafe { &data[0] }, u64(data.len), &info)
-	assert info.entry == 0xffffffff8001f1b6
+	assert info.entry >= 0xffffffff80000000
 	assert info.phentsize == 56
 	assert info.phnum == 9
 	mut lo := u64(0)

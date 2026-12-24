@@ -55,7 +55,7 @@ EFI_STATUS EfiMain(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_table) {
     g_bs = system_table->BootServices;
     g_con_out = system_table->ConOut;
     if (g_con_out != 0) {
-        g_con_out->Reset(g_con_out);
+        g_con_out->Reset(g_con_out, 0);
     }
     return (EFI_STATUS)aegis_main(image_handle, system_table);
 }
@@ -104,9 +104,11 @@ uint64_t aegis_boot_exit(uint64_t map_key) {
     if (g_bs == 0) {
         return EFI_UNSUPPORTED;
     }
-    /* Clear the console pointer: ConOut is invalid after ExitBootServices. */
-    g_con_out = 0;
-    return (uint64_t)g_bs->ExitBootServices(g_image_handle, map_key);
+    EFI_STATUS st = g_bs->ExitBootServices(g_image_handle, map_key);
+    if (st == EFI_SUCCESS) {
+        g_con_out = 0; /* ConOut is invalid only after EBS succeeds */
+    }
+    return (uint64_t)st;
 }
 
 static void ascii_to_ucs2(const char *ascii, CHAR16 *out, uint64_t cap) {
@@ -228,6 +230,17 @@ uint64_t aegis_gdt_descriptor(void) {
 void aegis_handoff_x86_64(uint64_t entry, uint64_t cr3, uint64_t gdt_desc) {
     __asm__ volatile(
         "cli\n\t"
+        /* Ensure LME, NXE, WP and PAE are enabled before using NX PTEs. */
+        "movl $0xc0000080, %%ecx\n\t"
+        "rdmsr\n\t"
+        "orl $0x900, %%eax\n\t"
+        "wrmsr\n\t"
+        "movq %%cr0, %%rax\n\t"
+        "orq $0x10000, %%rax\n\t"
+        "movq %%rax, %%cr0\n\t"
+        "movq %%cr4, %%rax\n\t"
+        "orq $0x20, %%rax\n\t"
+        "movq %%rax, %%cr4\n\t"
         "movq %1, %%cr3\n\t"
         "lgdt (%2)\n\t"
         "movl $0x30, %%eax\n\t"
@@ -258,9 +271,10 @@ void aegis_handoff_x86_64(uint64_t entry, uint64_t cr3, uint64_t gdt_desc) {
 /* Enter the handoff trampoline via its HHDM virtual address so instruction
  * fetch remains valid after CR3 is switched to the kernel page tables. */
 void aegis_enter_kernel_hhdm(uint64_t entry, uint64_t cr3, uint64_t hhdm) {
+    (void)hhdm;
     uint64_t gdt_desc = aegis_gdt_descriptor();
     void (*trampoline)(uint64_t, uint64_t, uint64_t) =
-        (void (*)(uint64_t, uint64_t, uint64_t))((uintptr_t)&aegis_handoff_x86_64 + hhdm);
+        (void (*)(uint64_t, uint64_t, uint64_t))((uintptr_t)&aegis_handoff_x86_64);
     trampoline(entry, cr3, gdt_desc);
 }
 
@@ -353,11 +367,25 @@ uint64_t v_fixed_index_u64(uint64_t index, uint64_t len) {
     return index;
 }
 
+/* V's heap for escaped fixed arrays: a pre-reserved bump arena so no UEFI
+ * Boot Services are ever needed after ExitBootServices. */
+static uint8_t *g_vheap;
+static size_t g_vheap_size;
+static size_t g_vheap_used;
+
+void aegis_vheap_init(uint64_t base, uint64_t size) {
+    g_vheap = (uint8_t *)(uintptr_t)base;
+    g_vheap_size = (size_t)size;
+    g_vheap_used = 0;
+}
+
 void *memdup(const void *src, size_t len) {
-    void *p = 0;
-    if (g_bs == 0 || g_bs->AllocatePool(EfiLoaderData, len, &p) != EFI_SUCCESS) {
+    size_t aligned = (len + 15u) & ~(size_t)15u;
+    if (g_vheap == 0 || aligned > g_vheap_size - g_vheap_used) {
         aegis_fail(0x42, len);
     }
+    void *p = g_vheap + g_vheap_used;
+    g_vheap_used += aligned;
     memcpy(p, src, len);
     return p;
 }

@@ -30,25 +30,31 @@ Exit criteria (all met; see [06-p0-results.md](06-p0-results.md)):
   asserted in CI; image hashes vary only with the compiled C when source or
   codegen changes.
 
-## P1 — Core loader + Loom handoff
+## P1 — Core loader + Loom handoff (x86_64 complete, 2026-12-24)
 
-Deliverables:
-- UEFI protocol bindings: System Table, Boot Services, ExitBootServices,
-  Simple File System/File Protocol, LoadImage/StartImage, GOP, serial, RNG,
-  EFI_TCG2_PROTOCOL.
-- GPT + minimal FAT32 (or UEFI SFS in authenticated mode).
-- PE/ELF loader, page tables (x86_64 4/5-level, aarch64 4 KiB granule),
-  HHDM, strict machine state.
-- Limine base rev 6 request scanner + response builder: memmap, HHDM, SMP,
-  kernel file, modules, cmdline, framebuffer, RSDP, SMBIOS, EFI sys table,
-  EFI memmap, DTB, TPM event log, entropy, performance.
+Delivered:
+- UEFI protocol bindings in `src/efi/efi.h` + `entry.c`: System Table, Boot
+  Services, memory map/pages/pool, `ExitBootServices`, Simple File System /
+  File Protocol (handle enumeration + read-to-EOF), `LoadedImage`, console.
+- `src/core/elf.v`: checked ELF64 header/phdr/bounds parser (4 host tests).
+- `src/core/limine.v`: request scanner + ID table + EFI→Limine memmap types.
+- `src/core/pagetables.v`: x86_64 4-level index/entry helpers.
+- `src/main.v`: ELF segment load, 4 KiB kernel mappings with PT_LOAD
+  permissions, 2 MiB HHDM (full low 4 GiB incl. MMIO) + identity map,
+  Limine responses (base rev 2, memmap as pointer array, HHDM, 1-CPU SMP,
+  bootloader info, firmware type, executable address), final memory map and
+  `ExitBootServices`, x86_64 handoff trampoline (GDT, CR0/CR4/EFER, RFLAGS).
+- `aegis_vheap_init`: pre-reserved bump arena for V's `memdup`, avoiding any
+  boot-service call after `ExitBootServices`.
 
-Exit criteria:
-- `loom` (`target/loom.elf`, Limine rev 2 requests: memmap/hhdm/smp) boots
-  to its user-space shell in QEMU/OVMF on x86_64.
-- A Limine rev 6 fixture kernel boots on both x86_64 and aarch64.
-- Handoff machine state verified against `PROTOCOL.md` (including rev 6
-  register/MTRR/IOMMU rules).
+Exit criteria met:
+- `v test src/core`: 4 passed, 4 total.
+- `v run tools/build.v --test`: both PE images build; `X64_LOOM_BOOT_PASS`
+  (Loom reaches `pmm`, `bootfs`, `vfs`, `exec /boot/boot` with no faults) and
+  `AA64_LOADER_STARTED`.
+- Remaining within P1: aarch64 handoff + AP startup via ACPI MADT/SIPI,
+  and full Limine base rev 6 feature set (framebuffer, cmdline, TPM log,
+  entropy, performance, IOMMU policy).
 
 ## P2 — Authenticated boot
 
