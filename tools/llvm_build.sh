@@ -13,9 +13,13 @@ build_one() {
     local arch="$1" triple="$2" machine="$3" out="$4"
     clang -target "$triple" $CFLAGS -c "build/aegis_${arch}.c" -o "build/aegis_${arch}.o"
     clang -target "$triple" $CFLAGS -c src/efi/entry.c -o "build/entry_${arch}.o"
+    local objs="build/entry_${arch}.o build/aegis_${arch}.o"
+    if [ "$arch" = "x64" ]; then
+        clang -target "$triple" -c src/efi/ap_trampoline.S -o build/ap_trampoline_x64.o
+        objs="$objs build/ap_trampoline_x64.o"
+    fi
     lld-link -flavor link /subsystem:efi_application /entry:EfiMain /opt:ref \
-        "/machine:${machine}" "/out:build/${out}" \
-        "build/entry_${arch}.o" "build/aegis_${arch}.o"
+        "/machine:${machine}" "/out:build/${out}" $objs
 }
 
 build_one x64 x86_64-pc-windows-msvc x64 BOOTX64.EFI

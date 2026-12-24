@@ -52,9 +52,12 @@ Exit criteria met:
 - `v run tools/build.v --test`: both PE images build; `X64_LOOM_BOOT_PASS`
   (Loom reaches `pmm`, `bootfs`, `vfs`, `exec /boot/boot` with no faults) and
   `AA64_LOADER_STARTED`.
-- Remaining within P1: aarch64 handoff + AP startup via ACPI MADT/SIPI,
-  and full Limine base rev 6 feature set (framebuffer, cmdline, TPM log,
-  entropy, performance, IOMMU policy).
+- Completed since: aarch64 handoff (`AA64_HANDOFF_PASS`), x86_64 SMP AP
+  startup via ACPI MADT + INIT/SIPI (`X64_SMP_PASS`), extended Limine rev 6
+  responses (cmdline, EFI ST/memmap, kernel file, stack size, entry point,
+  boot time, RSDP, SMBIOS, paging mode).
+- Remaining within P1: aarch64 SMP AP startup, framebuffer/GOP, TPM event log,
+  entropy, performance timestamps, and IOMMU policy.
 
 ## P2 — Authenticated boot (core complete, 2026-12-24)
 

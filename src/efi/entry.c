@@ -337,6 +337,68 @@ void aegis_enter_kernel_hhdm(uint64_t entry, uint64_t cr3, uint64_t hhdm,
     trampoline(&args);
 }
 
+extern const uint8_t _aegis_ap_trampoline_start[];
+extern const uint8_t _aegis_ap_trampoline_end[];
+
+static void aegis_stall_us(uint64_t us) {
+    if (g_bs != 0) {
+        ((void (*)(uint64_t))g_bs->Stall)(us);
+    } else {
+        for (volatile uint64_t i = 0; i < us * 10; i++) {
+            __asm__ volatile("inb $0x80, %%al" ::: "al");
+        }
+    }
+}
+
+/* Bring up secondary x86_64 CPUs via Local APIC INIT/SIPI. The 16/32/64-bit
+ * trampoline is copied below 1 MiB and parks each AP until the kernel writes
+ * limine_smp_info.goto_address. Must be called before ExitBootServices. */
+void aegis_smp_start_aps(uint64_t cr3, uint64_t ap_stack_base, uint64_t stack_size,
+                         const uint64_t *info_goto_ptrs, const uint32_t *apic_ids,
+                         uint64_t ap_count) {
+    if (ap_count == 0) {
+        return;
+    }
+    size_t tlen = (size_t)(_aegis_ap_trampoline_end - _aegis_ap_trampoline_start);
+    if (tlen == 0 || tlen > 0x800) {
+        aegis_fail(0x52, tlen);
+    }
+    memcpy((void *)(uintptr_t)0x7000, _aegis_ap_trampoline_start, tlen);
+
+    volatile uint64_t *patch = (volatile uint64_t *)(uintptr_t)0x6000;
+    patch[0] = cr3;
+    patch[1] = 0;
+    patch[2] = 0;
+    uint64_t *gdt = (uint64_t *)(uintptr_t)0x6018;
+    gdt[0] = 0;
+    gdt[1] = 0x00cf9a000000ffffULL; /* 32-bit code */
+    gdt[2] = 0x00cf92000000ffffULL; /* 32-bit data */
+    gdt[3] = 0x00af9a000000ffffULL; /* 64-bit code */
+    gdt[4] = 0x00af92000000ffffULL; /* 64-bit data */
+    volatile uint16_t *gdtr = (volatile uint16_t *)(uintptr_t)0x6040;
+    gdtr[0] = (uint16_t)(5 * 8 - 1);
+    *(volatile uint32_t *)(uintptr_t)0x6042 = 0x6018u;
+
+    volatile uint32_t *icr_hi = (volatile uint32_t *)(uintptr_t)0xfee00310u;
+    volatile uint32_t *icr_lo = (volatile uint32_t *)(uintptr_t)0xfee00300u;
+    for (uint64_t i = 0; i < ap_count; i++) {
+        patch[1] = ap_stack_base + stack_size * (i + 1);
+        patch[2] = info_goto_ptrs[i];
+        uint32_t dest = (apic_ids[i] & 0xffu) << 24;
+        *icr_hi = dest;
+        *icr_lo = 0x00004500u; /* INIT */
+        aegis_stall_us(10000);
+        *icr_hi = dest;
+        *icr_lo = 0x00004600u | (0x7000u >> 12); /* SIPI vector 7 */
+        aegis_stall_us(200);
+        *icr_hi = dest;
+        *icr_lo = 0x00004600u | (0x7000u >> 12);
+        aegis_stall_us(1000);
+    }
+    /* Let APs finish real->long mode transition and enter the park loop. */
+    aegis_stall_us(10000);
+}
+
 void aegis_quiesce_interrupts(void) {
     /* Mask all legacy 8259 PIC IRQs. */
     __asm__ volatile("movb $0xff, %0" : : "m"(*(volatile uint8_t *)0x21));

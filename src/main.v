@@ -10,6 +10,7 @@ fn C.aegis_boot_get_memmap(size &u64, map voidptr, map_key &u64, desc_size &u64,
 fn C.aegis_boot_exit(map_key u64) u64
 fn C.aegis_boot_read_file(path &u8, size &u64) u64
 fn C.aegis_enter_kernel_hhdm(entry u64, cr3 u64, hhdm u64, stack_top u64)
+fn C.aegis_smp_start_aps(cr3 u64, ap_stack_base u64, stack_size u64, info_goto_ptrs &u64, apic_ids &u32, ap_count u64)
 fn C.aegis_enter_kernel_a64(entry u64, root u64, stack_top u64)
 fn C.aegis_quiesce_interrupts()
 fn C.aegis_read64(addr u64) u64
@@ -440,6 +441,80 @@ fn emit_mem_entry(mut entries &[max_entries]MemEntry, mut count &u64, base u64, 
 	}
 }
 
+// Discover enabled Local APIC IDs from ACPI RSDP -> XSDT/RSDT -> MADT.
+fn discover_aps(bsp_id u64, mut apic_ids &[core.max_cpus]u32, mut ap_count &u64) {
+	unsafe {
+		*ap_count = 0
+	}
+	rsdp := C.aegis_find_config_table(unsafe { &guid_acpi2[0] })
+	if rsdp == 0 {
+		return
+	}
+	// RSD PTR: revision @15, RsdtAddress @16 (u32), XsdtAddress @24 (u64).
+	rev := u8(C.aegis_read64(rsdp + 8) >> 56)
+	mut xsdt := u64(0)
+	if rev >= 2 {
+		xsdt = C.aegis_read64(rsdp + 24)
+	}
+	mut table_arr := u64(0)
+	mut stride := u64(4)
+	if xsdt != 0 {
+		table_arr = xsdt + 36
+		stride = 8
+	} else {
+		table_arr = (C.aegis_read64(rsdp + 16) & 0xffffffff) + 36
+	}
+	if table_arr < 36 {
+		return
+	}
+	header_bytes := C.aegis_read64(table_arr - 36 + 4) & 0xffffffff
+	mut entries := u64(0)
+	if header_bytes >= 36 && header_bytes <= 65536 {
+		entries = (header_bytes - 36) / stride
+	} else {
+		entries = 256 // conservative bound when header length is implausible
+	}
+	if entries > 256 {
+		entries = 256
+	}
+	madt_sig := u64(`A`) | u64(`P`) << 8 | u64(`I`) << 16 | u64(`C`) << 24
+	for i := u64(0); i < entries; i++ {
+		mut addr := C.aegis_read64(table_arr + i * stride)
+		if stride == 4 {
+			addr &= 0xffffffff
+		}
+		if addr == 0 || addr < 0x1000 {
+			continue
+		}
+		if (C.aegis_read64(addr) & 0xffffffff) != madt_sig {
+			continue
+		}
+		madt_len := C.aegis_read64(addr + 4) & 0xffffffff
+		if madt_len < 44 || madt_len > 65536 {
+			continue
+		}
+		mut found := [core.max_cpus]u32{}
+		mut found_count := u64(0)
+		if !core.parse_madt_apics(unsafe { &u8(addr) }, madt_len, mut &found, mut &found_count) {
+			continue
+		}
+		for j := u64(0); j < found_count; j++ {
+			id := unsafe { found[j] }
+			if u64(id) == bsp_id {
+				continue
+			}
+			c := unsafe { *ap_count }
+			if c < core.max_cpus {
+				unsafe {
+					apic_ids[c] = id
+					*ap_count = c + 1
+				}
+			}
+		}
+		break
+	}
+}
+
 fn is_mmio_range(base u64, size u64, mut bases &[max_mmio]u64, mut sizes &[max_mmio]u64, count u64) bool {
 	for i := u64(0); i < count; i++ {
 		unsafe {
@@ -746,20 +821,35 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 	memmap_entries := alloc_pool(max_entries * 24)
 	memmap_ptrs := alloc_pool(max_entries * 8)
 
-	smp_resp := alloc_pool(32)
-	smp_cpus := alloc_pool(8) // array of pointers to limine_smp_info
-	smp_info := alloc_pool(32)
 	bsp_id := u64(C.aegis_bsp_lapic_id())
+	mut apic_ids := [core.max_cpus]u32{}
+	mut ap_count := u64(0)
+	$if !aegis_arm64 ? {
+		discover_aps(bsp_id, mut &apic_ids, mut &ap_count)
+	}
+	cpu_count := 1 + ap_count
+	smp_resp := alloc_pool(32)
+	smp_cpus := alloc_pool(cpu_count * 8) // array of pointers to limine_smp_info
+	smp_infos := alloc_pool(cpu_count * 32)
+	mut info_goto_ptrs := [core.max_cpus]u64{}
 	C.aegis_write64(smp_resp, 0) // revision
 	C.aegis_write64(smp_resp + 8, 0) // flags
 	C.aegis_write64(smp_resp + 12, bsp_id) // bsp_lapic_id (u32)
-	C.aegis_write64(smp_resp + 16, 1) // cpu_count
+	C.aegis_write64(smp_resp + 16, cpu_count)
 	C.aegis_write64(smp_resp + 24, smp_cpus + hhdm_offset)
-	C.aegis_write64(smp_cpus, smp_info + hhdm_offset)
-	C.aegis_write64(smp_info, 0) // processor_id
-	C.aegis_write64(smp_info + 4, bsp_id) // lapic_id (u32)
-	C.aegis_write64(smp_info + 16, 0) // goto_address = 0
-	C.aegis_write64(smp_info + 24, 0) // extra_argument
+	for i := u64(0); i < cpu_count; i++ {
+		info := smp_infos + i * 32
+		C.aegis_write64(smp_cpus + i * 8, info + hhdm_offset)
+		C.aegis_write64(info, i) // processor_id (ACPI UID approximation)
+		C.aegis_write64(info + 4, if i == 0 { bsp_id } else { u64(unsafe { apic_ids[i - 1] }) }) // lapic_id
+		C.aegis_write64(info + 16, 0) // goto_address = 0
+		C.aegis_write64(info + 24, 0) // extra_argument
+		if i > 0 {
+			unsafe {
+				info_goto_ptrs[i - 1] = info + 16 + hhdm_offset
+			}
+		}
+	}
 
 	info_resp := alloc_pool(24)
 	C.aegis_write64(info_resp, 0)
@@ -882,14 +972,21 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 		}
 	}
 
-	// Allocate the dedicated Limine kernel stack from bootloader-reclaimable
-	// pages (also used by SMP APs once brought up).
-	stack_pages := (requested_stack_size + page_size - 1) / page_size
+	// Allocate dedicated Limine stacks from bootloader-reclaimable pages:
+	// one for the BSP, one per brought-up AP.
+	stack_count := 1 + ap_count
+	stack_pages := (requested_stack_size * stack_count + page_size - 1) / page_size
 	stack_base := alloc_pages(stack_pages)
 	if stack_base == 0 {
 		C.aegis_fail(0x1c, stack_pages)
 	}
 	stack_top := (stack_base + requested_stack_size) & ~u64(15)
+	$if !aegis_arm64 ? {
+		if ap_count > 0 {
+			C.aegis_smp_start_aps(pt_root, stack_base, requested_stack_size,
+				unsafe { &info_goto_ptrs[0] }, unsafe { &apic_ids[0] }, ap_count)
+		}
+	}
 
 	// 7. Print diagnostics, then refresh the memory map as the very last UEFI
 	// call before ExitBootServices (ConOut itself may allocate pool memory).
