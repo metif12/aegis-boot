@@ -2,6 +2,7 @@ build/
 *.o
 *.obj
 *.efi
+*.exe
 *.efi.pdb
 *.pdb
 *.tmp.c
