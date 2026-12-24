@@ -15,6 +15,8 @@ const EFI_GUID aegis_guid_global_variable =
     EFI_GUID(0x8BE4DF61, 0x93CA, 0x11D2, 0xAA, 0x0D, 0x00, 0xE0, 0x98, 0x03, 0x2B, 0x8C);
 const EFI_GUID aegis_guid_tcg2 =
     EFI_GUID(0x607F766C, 0x7455, 0x42BE, 0x93, 0x0B, 0xE4, 0xD7, 0x6D, 0xB2, 0x72, 0x0F);
+const EFI_GUID aegis_guid_gop =
+    EFI_GUID(0x9042A9DE, 0x23DC, 0x4A38, 0x96, 0xFB, 0x7A, 0xDE, 0xD0, 0x80, 0x51, 0x6A);
 
 static EFI_HANDLE g_image_handle;
 static EFI_SYSTEM_TABLE *g_system_table;
@@ -539,6 +541,64 @@ uint64_t aegis_tpm_measure(uint32_t pcr, uint64_t data_addr, uint64_t data_len,
         event_buf[18 + i] = (uint8_t)description[i];
     }
     return (uint64_t)tcg->HashLogExtendEvent(tcg, 0, data_addr, data_len, event_buf);
+}
+
+/* Query the active UEFI GOP mode for the Limine framebuffer response.
+ * masks[0..5] = red_size, red_shift, green_size, green_shift, blue_size,
+ * blue_shift. Returns 1 if a framebuffer is available, 0 otherwise. */
+int aegis_gop_framebuffer(uint64_t *base, uint64_t *size, uint32_t *width,
+                          uint32_t *height, uint32_t *pitch, uint16_t *bpp,
+                          uint8_t *masks) {
+    if (g_bs == 0 || base == 0 || size == 0 || width == 0 || height == 0 ||
+        pitch == 0 || bpp == 0 || masks == 0) {
+        return 0;
+    }
+    EFI_GRAPHICS_OUTPUT_PROTOCOL *gop = 0;
+    EFI_STATUS st = g_bs->LocateProtocol(&aegis_guid_gop, 0, (void **)&gop);
+    if (st != EFI_SUCCESS || gop == 0 || gop->Mode == 0 ||
+        gop->Mode->FrameBufferBase == 0 || gop->Mode->FrameBufferSize == 0 ||
+        gop->Mode->Info == 0) {
+        return 0;
+    }
+    EFI_GOP_MODE_INFO *info = gop->Mode->Info;
+    if (info->HorizontalResolution == 0 || info->VerticalResolution == 0) {
+        return 0;
+    }
+    *base = gop->Mode->FrameBufferBase;
+    *size = gop->Mode->FrameBufferSize;
+    *width = info->HorizontalResolution;
+    *height = info->VerticalResolution;
+    *bpp = 32;
+    *pitch = info->PixelsPerScanLine != 0 ? info->PixelsPerScanLine * 4 : *width * 4;
+    uint32_t rgb_mask[3] = { 0x00ff0000u, 0x0000ff00u, 0x000000ffu };
+    uint32_t pf = info->PixelFormat;
+    if (pf == 1) { // PixelBlueGreenRedReserved8BitPerColor
+        rgb_mask[0] = 0x000000ffu;
+        rgb_mask[1] = 0x0000ff00u;
+        rgb_mask[2] = 0x00ff0000u;
+    } else if (pf == 2) {
+        rgb_mask[0] = info->RedMask;
+        rgb_mask[1] = info->GreenMask;
+        rgb_mask[2] = info->BlueMask;
+    } else if (pf != 0) {
+        return 0;
+    }
+    for (int c = 0; c < 3; c++) {
+        uint32_t m = rgb_mask[c];
+        uint8_t shift = 0;
+        while (m != 0 && (m & 1u) == 0) {
+            m >>= 1;
+            shift++;
+        }
+        uint8_t bits = 0;
+        while ((m & 1u) != 0) {
+            m >>= 1;
+            bits++;
+        }
+        masks[c * 2] = bits;
+        masks[c * 2 + 1] = shift;
+    }
+    return 1;
 }
 
 /* Read the TPM2 NV anti-rollback version (8-byte LE at NV index 0x01800001)

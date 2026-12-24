@@ -41,6 +41,7 @@ extern const EFI_GUID aegis_guid_simple_file_system;
 extern const EFI_GUID aegis_guid_file_info;
 extern const EFI_GUID aegis_guid_global_variable;
 extern const EFI_GUID aegis_guid_tcg2;
+extern const EFI_GUID aegis_guid_gop;
 
 typedef struct {
     uint64_t Signature;
@@ -159,6 +160,37 @@ typedef struct {
     uint32_t ImageDataType;
     void *Unload;
 } EFI_LOADED_IMAGE_PROTOCOL;
+
+/* EFI Graphics Output Protocol (EDK2 GraphicsOutput.h). */
+typedef struct {
+    uint32_t Version;
+    uint32_t HorizontalResolution;
+    uint32_t VerticalResolution;
+    uint32_t PixelFormat;
+    uint32_t RedMask;
+    uint32_t GreenMask;
+    uint32_t BlueMask;
+    uint32_t ReservedMask;
+    uint32_t PixelsPerScanLine;
+} EFI_GOP_MODE_INFO;
+
+typedef struct {
+    uint32_t Mode;
+    uint32_t Reserved;
+    EFI_GOP_MODE_INFO *Info;
+    uint64_t SizeOfInfo;
+    EFI_PHYSICAL_ADDRESS FrameBufferBase;
+    uint64_t FrameBufferSize;
+} EFI_GOP_MODE;
+
+typedef struct EFI_GRAPHICS_OUTPUT_PROTOCOL EFI_GRAPHICS_OUTPUT_PROTOCOL;
+struct EFI_GRAPHICS_OUTPUT_PROTOCOL {
+    EFI_STATUS (*QueryMode)(EFI_GRAPHICS_OUTPUT_PROTOCOL *This, uint32_t ModeNumber,
+                            uint64_t *SizeOfInfo, EFI_GOP_MODE_INFO **Info);
+    EFI_STATUS (*SetMode)(EFI_GRAPHICS_OUTPUT_PROTOCOL *This, uint32_t ModeNumber);
+    void *Blt;
+    EFI_GOP_MODE *Mode;
+};
 
 /* Simplified EFI_FILE_PROTOCOL: only the prefix needed for Open/Read/Close. */
 typedef struct EFI_FILE_PROTOCOL EFI_FILE_PROTOCOL;
@@ -301,5 +333,8 @@ uint64_t aegis_tpm_measure(uint32_t pcr, uint64_t data_addr, uint64_t data_len,
 uint64_t aegis_find_config_table(const EFI_GUID *guid);
 int64_t aegis_boot_unix_time(void);
 uint64_t aegis_tpm_nv_version(uint64_t *out_version);
+int aegis_gop_framebuffer(uint64_t *base, uint64_t *size, uint32_t *width,
+                          uint32_t *height, uint32_t *pitch, uint16_t *bpp,
+                          uint8_t *masks);
 
 #endif

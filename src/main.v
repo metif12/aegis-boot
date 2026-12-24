@@ -26,6 +26,7 @@ fn C.aegis_tpm_measure(pcr u32, data_addr u64, data_len u64, description &u8) u6
 fn C.aegis_find_config_table(guid &u8) u64
 fn C.aegis_boot_unix_time() i64
 fn C.aegis_tpm_nv_version(out_version &u64) u64
+fn C.aegis_gop_framebuffer(base &u64, size &u64, width &u32, height &u32, pitch &u32, bpp &u16, masks &u8) int
 
 const hhdm_offset = u64(0xffff800000000000)
 const page_size = u64(4096)
@@ -916,6 +917,40 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 	C.aegis_write64(paging_resp + 8, 0) // 4-level paging
 	C.aegis_write64(paging_resp + 16, 0)
 
+	fb_resp := alloc_pool(24) // revision, framebuffer_count, framebuffers
+	fb_ptrs := alloc_pool(8)
+	fb := alloc_pool(80) // struct limine_framebuffer (rev 0)
+	C.aegis_write64(fb_resp, 0)
+	C.aegis_write64(fb_resp + 8, 1)
+	C.aegis_write64(fb_resp + 16, fb_ptrs + hhdm_offset)
+	C.aegis_write64(fb_ptrs, fb + hhdm_offset)
+	mut fb_base := u64(0)
+	mut fb_size := u64(0)
+	mut fb_width := u32(0)
+	mut fb_height := u32(0)
+	mut fb_pitch := u32(0)
+	mut fb_bpp := u16(0)
+	mut fb_masks := [6]u8{}
+	if C.aegis_gop_framebuffer(&fb_base, &fb_size, &fb_width, &fb_height,
+		&fb_pitch, &fb_bpp, unsafe { &fb_masks[0] }) == 1 {
+		C.aegis_write64(fb, 0)
+		C.aegis_write64(fb + 8, fb_base + hhdm_offset)
+		C.aegis_write64(fb + 16, u64(fb_width))
+		C.aegis_write64(fb + 24, u64(fb_height))
+		C.aegis_write64(fb + 32, u64(fb_pitch))
+		mut packed := u64(fb_bpp) | u64(1) << 16 // bpp @40, memory_model=RGB @42
+		for i := 0; i < 6; i++ {
+			packed |= u64(unsafe { fb_masks[i] }) << u64(24 + i * 8)
+		}
+		C.aegis_write64(fb + 40, packed)
+		C.aegis_write64(fb + 48, 0) // edid_size
+		C.aegis_write64(fb + 56, 0) // edid
+		C.aegis_write64(fb + 64, 0) // mode_count
+		C.aegis_write64(fb + 72, 0) // modes
+	} else {
+		C.aegis_write64(fb_resp + 8, 0)
+	}
+
 	// Patch kernel request structs with HHDM response pointers.
 	for i := 0; i < req_count; i++ {
 		unsafe {
@@ -965,6 +1000,8 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 				resp = smbios_resp
 			} else if d.kind == core.req_paging_mode {
 				resp = paging_resp
+			} else if d.kind == core.req_framebuffer {
+				resp = fb_resp
 			}
 			if resp != 0 {
 				C.aegis_write64(req_phys + 40, resp + hhdm_offset)

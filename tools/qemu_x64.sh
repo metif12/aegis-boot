@@ -23,7 +23,7 @@ mdir -i "$IMG" ::/EFI/BOOT
 
 rm -f build/serial_x64.log
 /usr/bin/timeout 45 /usr/bin/qemu-system-x86_64 \
-  -machine q35 -m 256 \
+  -machine q35 -m 256 -vga std \
   -bios /usr/share/ovmf/OVMF.fd \
   -drive file="$IMG",format=raw \
   -display none -serial file:build/serial_x64.log -monitor none \

@@ -60,6 +60,10 @@ entry_req:
     .quad 0x13d86c035a1cd3e1, 0x2b0caa89d8f3026a
     .quad 0, 0
     .quad probe_entry
+framebuffer_req:
+    .quad 0xc7b1dd30df4c8b88, 0x0a82e883a194f07b
+    .quad 0x9d5827dcd881dd75, 0xa3148604f6fab11b
+    .quad 0, 0
 end_marker:
     .quad 0xadc0e0531bb10d03, 0x9572709f31764c62
 
@@ -144,18 +148,38 @@ probe_entry:
     movq 8(%rax), %rax
     testq %rax, %rax
     jnz fail
+    load_req framebuffer
+    movq %rax, %r13
+    movq 8(%r13), %rax
+    testq %rax, %rax
+    jz fail_fb
+    movq 16(%r13), %rax
+    movq (%rax), %rax
+    testq %rax, %rax
+    jz fail_fb
+    movq 8(%rax), %rax /* limine_framebuffer.width */
+    testq %rax, %rax
+    jz fail_fb
+    leaq msg_fb(%rip), %rsi
+    call serial_str
     leaq msg_ok(%rip), %rsi
     call serial_str
 1:  hlt
     jmp 1b
+fail_fb:
+    leaq msg_fbfail(%rip), %rsi
+    call serial_str
+2:  hlt
+    jmp 2b
 fail:
     leaq msg_fail(%rip), %rsi
     call serial_str
-2:  hlt
     jmp 2b
 
 .section .rodata
 msg_cmdline: .asciz "CMDLINE:"
 msg_newline: .asciz "\r\n"
+msg_fbfail: .asciz "FB_FAIL\r\n"
+msg_fb: .asciz "FB_OK\r\n"
 msg_ok: .asciz "REV6_OK\r\n"
 msg_fail: .asciz "REV6_FAIL\r\n"
