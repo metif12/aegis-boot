@@ -1,0 +1,24 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Boot BOOTX64.EFI under OVMF and verify the P0 banner on the console.
+set -e
+cd /mnt/c/Users/MR/Projects/aegis-boot
+
+IMG=build/disk_x64.img
+rm -f "$IMG"
+mformat -i "$IMG" -C -h 64 -s 32 -t 64 ::
+mmd -i "$IMG" ::/EFI
+mmd -i "$IMG" ::/EFI/BOOT
+mcopy -i "$IMG" build/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
+mdir -i "$IMG" ::/EFI/BOOT
+
+timeout 20 qemu-system-x86_64 \
+  -machine q35 -m 256 \
+  -bios /usr/share/ovmf/OVMF.fd \
+  -drive file="$IMG",format=raw \
+  -nographic -monitor none \
+  > build/qemu_x64.log 2>&1 || true
+
+echo "--- log size: $(wc -c < build/qemu_x64.log) ---"
+cat -v build/qemu_x64.log | tail -40
+grep -q 'AEGIS P0 OK' build/qemu_x64.log && echo "X64_BOOT_PASS"

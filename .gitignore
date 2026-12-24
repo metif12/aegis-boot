@@ -1,0 +1,8 @@
+build/
+*.o
+*.obj
+*.efi
+*.efi.pdb
+*.pdb
+*.tmp.c
+.vtmp/

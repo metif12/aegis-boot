@@ -1,0 +1,36 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Compile V-generated C + freestanding UEFI shim into BOOTX64.EFI and BOOTAA64.EFI.
+set -euo pipefail
+cd /mnt/c/Users/MR/Projects/aegis-boot
+
+CFLAGS="-std=c11 -O2 -ffreestanding -fno-builtin -fno-stack-protector -nostdlibinc \
+-isystem src/efi/include -fno-strict-aliasing -fwrapv -ffunction-sections -fdata-sections \
+-Wall -Wextra -Wno-unused-function -Wno-unused-parameter \
+-Wno-incompatible-pointer-types-discards-qualifiers"
+
+build_one() {
+    local arch="$1" triple="$2" machine="$3" out="$4"
+    clang -target "$triple" $CFLAGS -c build/aegis.c -o "build/aegis_${arch}.o"
+    clang -target "$triple" $CFLAGS -c src/efi/entry.c -o "build/entry_${arch}.o"
+    lld-link -flavor link /subsystem:efi_application /entry:EfiMain /opt:ref \
+        "/machine:${machine}" "/out:build/${out}" \
+        "build/entry_${arch}.o" "build/aegis_${arch}.o"
+}
+
+build_one x64 x86_64-pc-windows-msvc x64 BOOTX64.EFI
+build_one aa64 aarch64-pc-windows-msvc arm64 BOOTAA64.EFI
+
+for out in BOOTX64.EFI BOOTAA64.EFI; do
+    echo "=== $out ==="
+    ls -l "build/$out"
+    sha256sum "build/$out"
+    # PE Optional Header Subsystem must be 10 (IMAGE_SUBSYSTEM_EFI_APPLICATION)
+    subsystem=$(llvm-readobj --file-headers "build/$out" | awk '/Subsystem:/ {print $2; exit}')
+    echo "Subsystem=$subsystem"
+    test "$subsystem" = "IMAGE_SUBSYSTEM_EFI_APPLICATION"
+    if llvm-nm "build/$out" 2>/dev/null | grep -E 'GC_|boehm|malloc|free|printf|fprintf|fflush'; then
+        echo "ERROR: forbidden hosted symbol in $out" >&2
+        exit 1
+    fi
+done

@@ -1,0 +1,58 @@
+# Aegis
+
+A memory-safer, measured, fast UEFI bootloader written in V.
+
+**Goal:** be better than every existing bootloader *simultaneously* on security,
+speed, correctness, protocol breadth, and UX — without putting optional
+features into the trusted computing base.
+
+**First consumer:** [Loom](https://github.com/metif12/loom) (Plan 9-inspired
+microkernel in V, currently boots via Limine base revision 2). **Scope:** general
+purpose — any Limine kernel, Linux (BLS/UKI), Multiboot2, and UEFI chainload
+for Windows/macOS.
+
+**Targets:** UEFI `x86_64-unknown-uefi` (`BOOTX64.EFI`) and
+`aarch64-unknown-uefi` (`BOOTAA64.EFI`).
+
+## Design in one paragraph
+
+A tiny, static, signed V core (no config language, no shell, no font/image
+parsers) is authenticated by UEFI Secure Boot. It verifies one canonical signed
+boot manifest covering kernel, initrds/modules, cmdline, DTB, policy, and a
+monotonic anti-rollback version; measures the exact boot state into TPM PCRs
+per UAPI.7; performs A/B boot assessment; and hands off via Limine base rev 6
+(or BLS/UKI, Multiboot2, chainload). Optional features — graphical menu,
+themes, extra filesystems, network boot, ACPI fixups — are signed, measured PE
+addons, so they add breadth without enlarging the authenticated attack surface.
+
+## Documentation
+
+- [Research: bootloader landscape and failure modes](docs/01-research-landscape.md)
+- [Architecture and security design](docs/02-design.md)
+- [Roadmap and exit gates](docs/03-plan.md)
+- [V and toolchain feasibility](docs/04-v-feasibility.md)
+- [Primary sources](docs/05-sources.md)
+
+## Status
+
+- [x] Research and design (P0 planning complete)
+- [ ] P0: V → UEFI PE spike for both architectures
+- [ ] P1: core loader + `loom` handoff in QEMU/OVMF
+- [ ] P2: signed manifest, TPM measurements, anti-rollback
+- [ ] P3: BLS/UKI, Multiboot2, chainload, signed UX module
+- [ ] P4: fuzzing CI, signed addon ABI, extra filesystems
+
+## Build
+
+See [docs/04-v-feasibility.md](docs/04-v-feasibility.md). In short, V generates
+a freestanding C translation unit, and LLVM 18 in WSL compiles and links it as
+a UEFI PE application.
+
+```sh
+make            # build both BOOTX64.EFI and BOOTAA64.EFI
+make test       # host parser tests
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).
