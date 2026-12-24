@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: MIT
+name: Aegis CI
+
+on:
+  push:
+  pull_request:
+
+env:
+  AEGIS_ROOT: ${{ github.workspace }}
+  AEGIS_V: v
+  AEGIS_TIMEOUT: /usr/bin/timeout
+  AEGIS_QEMU_X64: /usr/bin/qemu-system-x86_64
+  AEGIS_QEMU_AA64: /usr/bin/qemu-system-aarch64
+  AEGIS_AAVMF: /usr/share/AAVMF/AAVMF_CODE.fd
+  AEGIS_OVMF: /usr/share/ovmf/OVMF.fd
+  AEGIS_OVMF_CODE4M: /usr/share/OVMF/OVMF_CODE_4M.secboot.fd
+  AEGIS_OVMF_VARS4M: /usr/share/OVMF/OVMF_VARS_4M.fd
+  AEGIS_KERNEL: loom/target/loom.elf
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout first-consumer kernel (loom)
+        uses: actions/checkout@v4
+        with:
+          repository: metif12/loom
+          path: loom
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq make unzip clang lld binutils \
+            qemu-system-x86_64 qemu-system-arm qemu-system-data ovmf mtools \
+            openssl sbsigntool swtpm swtpm-tools tpm2-tools python3-virt-firmware
+          V_TAG=weekly.2026.50
+          curl -fsSL "https://github.com/vlang/v/releases/download/${V_TAG}/v_linux.zip" -o /tmp/v.zip
+          unzip -q /tmp/v.zip -d /tmp
+          sudo /tmp/v/v symlink
+          v version
+
+      - name: Host parser tests and fuzz corpus
+        run: v test src/core
+
+      - name: Build first-consumer kernel (loom)
+        run: make -C loom kernel
+
+      - name: V codegen, UEFI PE link, P0 boot tests
+        run: v run tools/build.v --test
+
+      - name: x86_64 SMP, chainload, UKI, rev6, negative tests
+        run: |
+          bash tools/qemu_x64_smp_test.sh
+          bash tools/qemu_chain_test.sh
+          bash tools/qemu_uki_test.sh
+          bash tools/qemu_limine_rev6_test.sh
+          bash tools/p2_negative_test.sh
+
+      - name: Full Secure Boot PKI test
+        run: bash tools/secureboot_swtpm_test.sh
+
+      - name: AArch64 handoff test
+        run: |
+          v run tools/sign.v --kernel build/a64_kernel.elf --out build --version 2
+          v run tools/build.v --enroll --verified-local
+          bash tools/qemu_aa64_kernel_test.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aegis-efi-images
+          path: |
+            build/BOOTX64.EFI
+            build/BOOTAA64.EFI

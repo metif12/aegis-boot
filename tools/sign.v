@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Build the canonical authenticated boot manifest and the enrolled digest
 // source file to be embedded into the signed Aegis PE.
-// Requires WSL's sha256sum (the UEFI build already requires WSL).
+// Uses sha256sum directly on Linux, or WSL's sha256sum on Windows hosts.
 // Usage: v run tools/sign.v --kernel <elf> --out <dir> [--version N] [--flags N] [--cmdline TEXT]
 module main
 
@@ -19,7 +19,13 @@ fn wsl_path(p string) string {
 }
 
 fn sha256_file(path string) !string {
-	res := os.exec_opt(['wsl', '-e', 'sha256sum', wsl_path(path)]) or { return err }
+	abs := os.abs_path(path)
+	cmd := if abs.len > 1 && abs[1] == `:` {
+		['wsl', '-e', 'sha256sum', wsl_path(abs)]
+	} else {
+		['sha256sum', abs]
+	}
+	res := os.exec_opt(cmd) or { return err }
 	fields := res.output.split(' ')
 	if fields.len < 1 || fields[0].len != 64 {
 		return error('sha256sum failed for ${path}: ${res.output}')

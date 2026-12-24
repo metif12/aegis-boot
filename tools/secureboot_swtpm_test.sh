@@ -5,12 +5,13 @@
 # and boots under OVMF with Secure Boot enabled. When QEMU's TPM2/SMM
 # backend cooperates, also tests the TPM NV monotonic anti-rollback check.
 set -euo pipefail
-cd /mnt/c/Users/MR/Projects/aegis-boot
+source "$(dirname "$0")/env.sh"
+cd "$AEGIS_ROOT"
 
-VEXE=/mnt/c/Users/MR/v-0.5.2-release/v.exe
-QEMU=/usr/bin/qemu-system-x86_64
-OVMF=/usr/share/OVMF/OVMF_CODE_4M.secboot.fd
-VARS_SRC=/usr/share/OVMF/OVMF_VARS_4M.fd
+VEXE=$AEGIS_V
+QEMU=$AEGIS_QEMU_X64
+OVMF=$AEGIS_OVMF_CODE4M
+VARS_SRC=$AEGIS_OVMF_VARS4M
 GUID=11111111-2222-3333-4444-555555555555
 PKI=build/pki
 TPM_DIR=build/swtpm

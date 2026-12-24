@@ -24,6 +24,7 @@ fn build() ! {
 	root := os.dir(os.dir(os.abs_path(@FILE)))
 	os.chdir(root)!
 	os.mkdir_all('build')!
+	is_windows := root.len > 1 && root[1] == `:`
 	wroot := wsl_path(root)
 	do_test := '--test' in os.args
 	do_enroll := '--enroll' in os.args
@@ -64,13 +65,23 @@ fn build() ! {
 	}
 
 	println('aegis: LLVM UEFI link (x86_64 + aarch64)')
-	output := run(['wsl', '-e', 'bash', '${wroot}/tools/llvm_build.sh'])!
+	link_cmd := if is_windows {
+		['wsl', '-e', 'bash', '${wroot}/tools/llvm_build.sh']
+	} else {
+		['bash', '${root}/tools/llvm_build.sh']
+	}
+	output := run(link_cmd)!
 	print(output)
 
 	if do_test {
 		println('aegis: QEMU/OVMF boot tests')
 		for script in ['tools/qemu_x64.sh', 'tools/qemu_aa64.sh'] {
-			test_out := run(['wsl', '-e', 'bash', '${wroot}/${script}'])!
+			test_cmd := if is_windows {
+				['wsl', '-e', 'bash', '${wroot}/${script}']
+			} else {
+				['bash', '${root}/${script}']
+			}
+			test_out := run(test_cmd)!
 			print(test_out)
 			marker := if script.contains('x64') {
 				'X64_LOOM_BOOT_PASS'

@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 # Verify BLS/UKI discovery in developer mode (EFI\Linux\*.efi via LoadImage).
 set -e
-cd /mnt/c/Users/MR/Projects/aegis-boot
+source "$(dirname "$0")/env.sh"
+cd "$AEGIS_ROOT"
 
 IMG=build/disk_uki.img
 rm -f "$IMG"
@@ -14,9 +15,9 @@ mcopy -i "$IMG" build/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
 mcopy -i "$IMG" build/CHAIN.EFI ::/EFI/Linux/test.efi
 
 rm -f build/serial_uki.log
-/usr/bin/timeout 45 /usr/bin/qemu-system-x86_64 \
+"$AEGIS_TIMEOUT" 45 "$AEGIS_QEMU_X64" \
   -machine q35 -m 256 -vga std \
-  -bios /usr/share/ovmf/OVMF.fd \
+  -bios "$AEGIS_OVMF" \
   -drive file="$IMG",format=raw \
   -display none -serial file:build/serial_uki.log -monitor none \
   > build/qemu_uki.log 2>&1 || true

@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 # Verify x86_64 SMP AP startup via ACPI MADT + INIT/SIPI trampoline.
 set -e
-cd /mnt/c/Users/MR/Projects/aegis-boot
+source "$(dirname "$0")/env.sh"
+cd "$AEGIS_ROOT"
 
 IMG=build/disk_smp.img
 rm -f "$IMG"
@@ -10,12 +11,12 @@ mformat -i "$IMG" -C -h 64 -s 32 -t 64 ::
 mmd -i "$IMG" ::/EFI
 mmd -i "$IMG" ::/EFI/BOOT
 mcopy -i "$IMG" build/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
-mcopy -i "$IMG" ../loom/target/loom.elf ::/loom.elf
+mcopy -i "$IMG" "$AEGIS_KERNEL" ::/loom.elf
 
 rm -f build/serial_smp.log
-/usr/bin/timeout 45 /usr/bin/qemu-system-x86_64 \
+"$AEGIS_TIMEOUT" 45 "$AEGIS_QEMU_X64" \
   -machine q35 -m 256 -smp 4 \
-  -bios /usr/share/ovmf/OVMF.fd \
+  -bios "$AEGIS_OVMF" \
   -drive file="$IMG",format=raw \
   -display none -serial file:build/serial_smp.log -monitor none \
   > build/qemu_smp.log 2>&1 || true

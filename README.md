@@ -52,6 +52,8 @@ addons, so they add breadth without enlarging the authenticated attack surface.
   boot-count assessment, GOP framebuffer + extended Limine rev 6 responses
 - [ ] P3: BLS Type #1 config/linux/initrd loader, Multiboot2, signed UX module
 - [x] P4: deterministic host parser fuzz corpus + manifest tamper property
+- [x] P4: reproducible GitHub Actions CI (pinned V 0.5.3 `weekly.2026.50`,
+  dual-arch PE link, all QEMU/OVMF and Secure Boot gates)
 - [ ] P4: CI fuzzing (ASan/UBSan), signed addon ABI, extra filesystems
 
 ## Build

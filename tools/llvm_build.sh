@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 # Compile V-generated C + freestanding UEFI shim into BOOTX64.EFI and BOOTAA64.EFI.
 set -euo pipefail
-cd /mnt/c/Users/MR/Projects/aegis-boot
+source "$(dirname "$0")/env.sh"
+cd "$AEGIS_ROOT"
 
 CFLAGS="-std=c11 -O2 -ffreestanding -fno-builtin -fno-stack-protector -nostdlibinc \
 -isystem src/efi/include -fno-strict-aliasing -fwrapv -ffunction-sections -fdata-sections \
