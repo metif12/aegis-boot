@@ -30,5 +30,8 @@ fn test_aarch64_entries() {
 	assert (e & a64_table) == 0
 	p := a64_page_4k(0x3000, 0, false)
 	assert (p & (a64_pxn | a64_uxn)) != 0
-	assert (a64_page_4k(0x3000, 0, true) & a64_pxn) == 0
+	assert (p & a64_ro) == 0
+	x := a64_page_4k(0x3000, 0, true)
+	assert (x & a64_pxn) == 0
+	assert (x & a64_ro) != 0
 }

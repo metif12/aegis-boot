@@ -72,3 +72,37 @@ fn test_manifest_cmdline_is_authenticated() {
 	assert !parse_manifest(unsafe { &buf[0] }, u64(buf.len) - 1, mut &tampered)
 	assert !parse_manifest(unsafe { &buf[0] }, u64(buf.len) + 1, mut &tampered)
 }
+
+fn test_manifest_single_byte_tamper_property() {
+	mut buf := []u8{len: int(manifest_size) + 10}
+	buf[0] = `A`
+	buf[1] = `E`
+	buf[2] = `G`
+	buf[3] = `A`
+	buf[4] = `M`
+	buf[5] = `F`
+	buf[6] = `T`
+	buf[7] = `1`
+	buf[8] = 1
+	buf[16] = 96
+	buf[32] = 1
+	buf[40] = 0x34
+	buf[48] = 0xaa
+	buf[80] = 9
+	buf[88] = 10
+	buf[88 + 1] = 0 // cmdline_len low byte = 10
+	for i := 0; i < 10; i++ {
+		buf[96 + i] = `x`
+	}
+	mut base := Manifest{}
+	assert parse_manifest(unsafe { &buf[0] }, u64(buf.len), mut &base)
+	for i := 0; i < buf.len; i++ {
+		mut copy := buf.clone()
+		copy[i] ^= 0x01
+		mut other := Manifest{}
+		if parse_manifest(unsafe { &copy[0] }, u64(copy.len), mut &other) {
+			// No single-byte mutation can preserve the enrolled digest.
+			assert !sha256_eq(&base.digest, &other.digest)
+		}
+	}
+}

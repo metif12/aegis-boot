@@ -38,6 +38,16 @@ as Device-nGnRnE in both the identity and HHDM windows so UART access is not
 cached. `aegis_fail` also writes directly to PL011 on aarch64, because EDK2
 tears down ConOut at `ExitBootServices`.
 
-Status: `AEGIS HANDOFF` is reached in authenticated mode under QEMU virt;
-`AA64_HANDOFF_PASS` (`E` + `K` from the PL011 fixture kernel) is still pending
-verification once host commit charge allows QEMU's 1 GiB TCG JIT allocation.
+Status: **`AA64_HANDOFF_PASS`** — the PL011 fixture kernel prints `E` and `K`
+after authenticated handoff under QEMU virt (`tools/qemu_aa64_kernel_test.sh`).
+Debugging via QEMU `-d int` and `AT S1E1R` identified and fixed several
+handoff defects: reserved `TCR_EL1.SH0/SH1=0b01` encoding (now inner-shareable
+`0b11`), missing `SCTLR_EL1.WXN` clear, an inline-assembly operand typo that
+stored the TCR value instead of the kernel entry, missing zeroing of GPRs and
+missing stack switch, and uncached MMIO mappings.
+
+Residual: 4 KiB level-3 descriptors produced a level-3 instruction translation
+fault in QEMU even though `AT S1E1R` and software walks saw a valid descriptor;
+AArch64 currently maps the kernel with a single 2 MiB level-2 block (W^X at
+4 KiB granularity is implemented on x86_64 only). This is tracked for the
+fine-grained aarch64 permission follow-up.

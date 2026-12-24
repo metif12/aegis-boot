@@ -356,9 +356,12 @@ void aegis_quiesce_interrupts(void) {
  * and interrupts masked (Limine base rev 2 handoff state). */
 void aegis_enter_kernel_a64(uint64_t entry, uint64_t root, uint64_t stack_top) {
     uint64_t mair = 0x00ffULL;
-    uint64_t tcr = (16ULL) | (16ULL << 16) | (1ULL << 12) | (1ULL << 10) |
-                   (1ULL << 28) | (1ULL << 26) | (2ULL << 32);
+    // T0SZ=T1SZ=16 (48-bit VA), 4 KiB granules, inner-shareable WB, IPS=40-bit.
+    uint64_t tcr = (16ULL) | (16ULL << 16) |
+                   (3ULL << 12) | (1ULL << 10) | (1ULL << 8) |
+                   (3ULL << 28) | (1ULL << 26) | (1ULL << 24); // IPS=32-bit PA
     uint64_t sctlr_bits = (1ULL << 0) | (1ULL << 2) | (1ULL << 12);
+    uint64_t sctlr_clear = (1ULL << 35); // WXN: allow RO executable pages
     __asm__ volatile(
         "msr mair_el1, %0\n\t"
         "msr tcr_el1, %1\n\t"
@@ -372,6 +375,7 @@ void aegis_enter_kernel_a64(uint64_t entry, uint64_t root, uint64_t stack_top) {
         "dsb ish\n\t"
         "isb\n\t"
         "mrs x3, sctlr_el1\n\t"
+        "bic x3, x3, %6\n\t"
         "orr x3, x3, %3\n\t"
         "msr sctlr_el1, x3\n\t"
         "isb\n\t"
@@ -390,7 +394,7 @@ void aegis_enter_kernel_a64(uint64_t entry, uint64_t root, uint64_t stack_top) {
         "ldr x16, [sp], #8\n\t"
         "br x16\n\t"
         :
-        : "r"(mair), "r"(tcr), "r"(root), "r"(sctlr_bits), "r"(stack_top), "r"(entry)
+        : "r"(mair), "r"(tcr), "r"(root), "r"(sctlr_bits), "r"(stack_top), "r"(entry), "r"(sctlr_clear)
         : "x3", "x16", "memory"
     );
     for (;;) {

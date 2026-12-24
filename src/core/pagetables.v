@@ -10,6 +10,10 @@ pub fn align_up(value u64, alignment u64) u64 {
 	return (value + alignment - 1) & ~(alignment - 1)
 }
 
+pub fn align_down(value u64, alignment u64) u64 {
+	return value & ~(alignment - 1)
+}
+
 pub fn pml4_index(vaddr u64) u64 {
 	return (vaddr >> 39) & 0x1ff
 }
@@ -46,6 +50,7 @@ pub const a64_valid = u64(1)
 pub const a64_table = u64(1 << 1)
 pub const a64_sh_inner = u64(3 << 8)
 pub const a64_af = u64(1 << 10)
+pub const a64_ro = u64(1 << 7) // AP[2]: read-only at EL1
 pub const a64_pxn = u64(1 << 53)
 pub const a64_uxn = u64(1 << 54)
 
@@ -59,7 +64,9 @@ pub fn a64_block_2m(phys u64, attr_index u64) u64 {
 
 pub fn a64_page_4k(phys u64, attr_index u64, executable bool) u64 {
 	mut e := (phys & ~u64(0xfff)) | a64_valid | a64_sh_inner | a64_af | (attr_index << 2)
-	if !executable {
+	if executable {
+		e |= a64_ro // W^X: executable kernel pages are read-only
+	} else {
 		e |= a64_pxn | a64_uxn
 	}
 	return e

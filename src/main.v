@@ -555,7 +555,21 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 	if kernel_pages > max_kernel_pages {
 		C.aegis_fail(0x13, kernel_pages)
 	}
-	kbase := alloc_pages(kernel_pages + 2)
+	mut kbase := u64(0)
+	$if aegis_arm64 ? {
+		// 2 MiB-aligned physical base so the kernel can be mapped with a
+		// single level-2 block descriptor (with slack for alignment).
+		raw_kbase := alloc_pages(kernel_pages + 1024)
+		if raw_kbase == 0 {
+			C.aegis_fail(0x1d, kernel_pages)
+		}
+		kbase = core.align_up(raw_kbase, 2 * 1024 * 1024)
+	} $else {
+		kbase = alloc_pages(kernel_pages + 2)
+	}
+	if kbase == 0 {
+		C.aegis_fail(0x1d, kernel_pages)
+	}
 	puts(unsafe { &msg_loaded[0] }, 17)
 
 	// 2. Copy PT_LOAD segments and zero their BSS tails.
@@ -674,17 +688,19 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 	g_pt_base = alloc_pages(max_pt_pages)
 	g_pt_next = 0
 	pt_root := pt_alloc() // PML4 on x86_64, level-0 table on aarch64
-	mut vaddr := core.align_up(min_vaddr, page_size)
-	kernel_virt_end := core.align_up(max_vaddr, page_size)
-	for vaddr < kernel_virt_end {
-		phys := kbase + (vaddr - min_vaddr)
-		flags := segment_flags(&segs, seg_count, vaddr)
-		$if aegis_arm64 ? {
-			a64_map_4k(pt_root, vaddr, phys, (flags & core.pf_x) != 0)
-		} $else {
+	kernel_vbase := core.align_up(min_vaddr, page_size)
+	$if aegis_arm64 ? {
+		// One 2 MiB level-2 block covers the kernel image on aarch64.
+		a64_map_2m(pt_root, core.align_down(kernel_vbase, 2 * 1024 * 1024), kbase, 0)
+	} $else {
+		mut vaddr := kernel_vbase
+		kernel_virt_end := core.align_up(max_vaddr, page_size)
+		for vaddr < kernel_virt_end {
+			phys := kbase + (vaddr - kernel_vbase)
+			flags := segment_flags(&segs, seg_count, vaddr)
 			map_4k(pt_root, vaddr, phys, (flags & core.pf_w) != 0, (flags & core.pf_x) != 0)
+			vaddr += page_size
 		}
-		vaddr += page_size
 	}
 	// Limine base rev 2 HHDM covers low MMIO (e.g. LAPIC at 0xfee00000)
 	// as well as RAM, so map the full low 4 GiB plus all RAM at HHDM.
