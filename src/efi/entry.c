@@ -11,6 +11,10 @@ const EFI_GUID aegis_guid_simple_file_system =
     EFI_GUID(0x0964E5B22, 0x6459, 0x11d2, 0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B);
 const EFI_GUID aegis_guid_file_info =
     EFI_GUID(0x2405DE0D, 0x2B85, 0x42D4, 0x82, 0x8C, 0x62, 0x7A, 0x54, 0xD1, 0x0D, 0xDB);
+const EFI_GUID aegis_guid_global_variable =
+    EFI_GUID(0x8BE4DF61, 0x93CA, 0x11D2, 0xAA, 0x0D, 0x00, 0xE0, 0x98, 0x03, 0x2B, 0x8C);
+const EFI_GUID aegis_guid_tcg2 =
+    EFI_GUID(0x607F766C, 0x7455, 0x42BE, 0x93, 0x0B, 0xE4, 0xD7, 0x6D, 0xB2, 0x72, 0x0F);
 
 static EFI_HANDLE g_image_handle;
 static EFI_SYSTEM_TABLE *g_system_table;
@@ -297,6 +301,76 @@ void aegis_quiesce_interrupts(void) {
 }
 
 #endif
+
+/* Read a UEFI global variable; returns EFI_SUCCESS and the byte value. */
+static EFI_STATUS aegis_get_global_u8(const char *ascii_name, uint8_t *out) {
+    if (g_system_table == 0 || g_system_table->RuntimeServices == 0) {
+        return EFI_UNSUPPORTED;
+    }
+    CHAR16 name[64];
+    ascii_to_ucs2(ascii_name, name, 64);
+    uint32_t attrs = 0;
+    uint64_t size = 1;
+    uint8_t value = 0;
+    EFI_STATUS st = g_system_table->RuntimeServices->GetVariable(
+        name, (EFI_GUID *)&aegis_guid_global_variable, &attrs, &size, &value);
+    if (st == EFI_SUCCESS) {
+        *out = value;
+    }
+    return st;
+}
+
+int aegis_secure_boot_active(void) {
+    uint8_t sb = 0;
+    uint8_t setup = 1;
+    EFI_STATUS st_sb = aegis_get_global_u8("SecureBoot", &sb);
+    EFI_STATUS st_setup = aegis_get_global_u8("SetupMode", &setup);
+    return st_sb == EFI_SUCCESS && st_setup == EFI_SUCCESS && sb == 1 && setup == 0;
+}
+
+/* Measure data into a TPM PCR via EFI_TCG2_PROTOCOL.HashLogExtendEvent.
+ * Returns EFI_SUCCESS if measured, EFI_UNSUPPORTED if no TPM2 protocol is
+ * present, or the firmware status on failure. */
+uint64_t aegis_tpm_measure(uint32_t pcr, uint64_t data_addr, uint64_t data_len,
+                           const char *description) {
+    if (g_bs == 0) {
+        return EFI_UNSUPPORTED;
+    }
+    EFI_TCG2_PROTOCOL *tcg = 0;
+    EFI_STATUS st = g_bs->LocateProtocol(&aegis_guid_tcg2, 0, (void **)&tcg);
+    if (st != EFI_SUCCESS || tcg == 0) {
+        return EFI_UNSUPPORTED;
+    }
+    uint32_t desc_len = 0;
+    while (description[desc_len] != 0 && desc_len < 64) {
+        desc_len++;
+    }
+    /* Packed: Size(u32) + HeaderSize(u32) + HeaderVersion(u16) +
+     * PCRIndex(u32) + EventType(u32) = 18 bytes, then event data. */
+    uint8_t event_buf[128];
+    if (18u + desc_len > sizeof(event_buf)) {
+        return EFI_INVALID_PARAMETER;
+    }
+    for (uint32_t i = 0; i < 18u + desc_len; i++) {
+        event_buf[i] = 0;
+    }
+    uint32_t total = 18u + desc_len;
+    event_buf[0] = (uint8_t)total;
+    event_buf[1] = (uint8_t)(total >> 8);
+    event_buf[2] = (uint8_t)(total >> 16);
+    event_buf[3] = (uint8_t)(total >> 24);
+    event_buf[4] = 14; // sizeof(EFI_TCG2_EVENT_HEADER)
+    event_buf[6] = 1;  // EFI_TCG2_EVENT_HEADER_VERSION
+    event_buf[8] = (uint8_t)pcr;
+    event_buf[9] = (uint8_t)(pcr >> 8);
+    event_buf[10] = (uint8_t)(pcr >> 16);
+    event_buf[11] = (uint8_t)(pcr >> 24);
+    event_buf[12] = 0x0a; // EV_IPL (TCG_PCR_EVENT2_TYPE_IPL)
+    for (uint32_t i = 0; i < desc_len; i++) {
+        event_buf[18 + i] = (uint8_t)description[i];
+    }
+    return (uint64_t)tcg->HashLogExtendEvent(tcg, 0, data_addr, data_len, event_buf);
+}
 
 /* Checked physical memory access helpers for V (UEFI identity mapping). */
 uint64_t aegis_read64(uint64_t addr) {

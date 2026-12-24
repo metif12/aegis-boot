@@ -26,9 +26,15 @@ fn build() ! {
 	os.mkdir_all('build')!
 	wroot := wsl_path(root)
 	do_test := '--test' in os.args
+	do_enroll := '--enroll' in os.args
+	enroll_src := if do_enroll { 'build/enrolled_hash.v' } else { 'tools/enrolled_zero.v' }
+	if !os.exists(enroll_src) {
+		return error('missing ${enroll_src}; run tools/sign.v first for --enroll')
+	}
+	os.write_file('src/enrolled_hash.v', os.read_file(enroll_src) or { return err })!
 
 	println('aegis: V codegen -> build/aegis.c')
-	codegen := run([
+	mut codegen_args := [
 		@VEXE,
 		'-shared',
 		'-no-builtin',
@@ -41,10 +47,16 @@ fn build() ! {
 		'-gc',
 		'none',
 		'-manualfree',
+	]
+	if '--verified-local' in os.args {
+		codegen_args << ['-d', 'aegis_verified_local']
+	}
+	codegen_args << [
 		'-o',
 		'build/aegis.c',
 		'src',
-	])!
+	]
+	codegen := run(codegen_args)!
 	if codegen.trim_space().len > 0 {
 		print(codegen)
 	}

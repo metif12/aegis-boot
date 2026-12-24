@@ -18,6 +18,8 @@ fn C.aegis_zero(dest u64, len u64)
 fn C.aegis_fail(code u64, value u64)
 fn C.aegis_bsp_lapic_id() u32
 fn C.aegis_vheap_init(base u64, size u64)
+fn C.aegis_secure_boot_active() int
+fn C.aegis_tpm_measure(pcr u32, data_addr u64, data_len u64, description &u8) u64
 
 const hhdm_offset = u64(0xffff800000000000)
 const page_size = u64(4096)
@@ -26,7 +28,24 @@ const max_entries = 512
 const max_segs = 16
 const max_kernel_pages = 16384
 
-// "\loom.elf\0" - P1 fixed payload; P2 replaces this with the signed manifest.
+const manifest_path = [
+	u8(92),
+	u8(66),
+	u8(79),
+	u8(79),
+	u8(84),
+	u8(92),
+	u8(65),
+	u8(69),
+	u8(71),
+	u8(73),
+	u8(83),
+	u8(46),
+	u8(77),
+	u8(70),
+	u8(84),
+	u8(0),
+]! // "\BOOT\AEGIS.MFT\0"
 const kernel_path = [
 	u8(92),
 	u8(108),
@@ -106,9 +125,55 @@ const msg_aegis_name = [
 const msg_aegis_ver = [
 	u8(48),
 	u8(46),
-	u8(49),
+	u8(50),
 	u8(0),
-]! // "0.1"
+]! // "0.2"
+const msg_auth = [
+	u8(65),
+	u8(69),
+	u8(71),
+	u8(73),
+	u8(83),
+	u8(32),
+	u8(65),
+	u8(85),
+	u8(84),
+	u8(72),
+	u8(10),
+	u8(0),
+]! // "AEGIS AUTH\n"
+const desc_manifest = [
+	u8(65),
+	u8(69),
+	u8(71),
+	u8(73),
+	u8(83),
+	u8(95),
+	u8(77),
+	u8(65),
+	u8(78),
+	u8(73),
+	u8(70),
+	u8(69),
+	u8(83),
+	u8(84),
+	u8(0),
+]! // "AEGIS_MANIFEST"
+const desc_kernel = [
+	u8(65),
+	u8(69),
+	u8(71),
+	u8(73),
+	u8(83),
+	u8(95),
+	u8(75),
+	u8(69),
+	u8(82),
+	u8(78),
+	u8(69),
+	u8(76),
+	u8(0),
+]! // "AEGIS_KERNEL"
 
 __global (
 	g_pt_base u64
@@ -270,11 +335,52 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 	// Pre-reserve V's heap so no UEFI boot services are needed after EBS.
 	C.aegis_vheap_init(alloc_pages(64), 64 * page_size)
 
+	// 0. Authenticated boot policy: if an enrolled manifest digest is pinned
+	// into this PE, require Secure Boot and verify the canonical manifest and
+	// kernel SHA-256 before loading any code.
+	authenticated := !core.manifest_is_zero_hash(&enrolled_sha256)
+	mut manifest := core.Manifest{}
+	if authenticated {
+		$if !aegis_verified_local {
+			if C.aegis_secure_boot_active() == 0 {
+				C.aegis_fail(0x40, 0)
+			}
+		}
+		mut mft_size := u64(0)
+		mft_addr := C.aegis_boot_read_file(unsafe { &manifest_path[0] }, &mft_size)
+		if mft_addr == 0 || !core.parse_manifest(unsafe { &u8(mft_addr) }, mft_size, mut &manifest) {
+			C.aegis_fail(0x41, mft_size)
+		}
+		if !core.sha256_eq(&manifest.digest, &enrolled_sha256) {
+			C.aegis_fail(0x42, 0)
+		}
+		puts(unsafe { &msg_auth[0] }, 11)
+	}
+
 	// 1. Load the kernel ELF from the ESP via UEFI Simple File System Protocol.
 	mut file_size := u64(0)
 	file_addr := C.aegis_boot_read_file(unsafe { &kernel_path[0] }, &file_size)
 	if file_addr == 0 {
 		C.aegis_fail(0x10, 0)
+	}
+	mut kd := [32]u8{}
+	if !core.sha256_sum(unsafe { &u8(file_addr) }, file_size, &kd) {
+		C.aegis_fail(0x43, file_size)
+	}
+	if authenticated {
+		if file_size != manifest.kernel_size || !core.sha256_eq(&kd, &manifest.kernel_hash) {
+			C.aegis_fail(0x44, file_size)
+		}
+	}
+
+	// Measured boot: extend PCR 11 with manifest and kernel digests in canonical
+	// order (EV_IPL, UAPI.5/UAPI.7). Best-effort without a TPM unless policy requires it.
+	mut st_m := C.aegis_tpm_measure(11, u64(&manifest.digest[0]), 32, unsafe { &desc_manifest[0] })
+	mut st_k := C.aegis_tpm_measure(11, u64(&kd[0]), 32, unsafe { &desc_kernel[0] })
+	if authenticated && (manifest.flags & core.manifest_flag_require_tpm) != 0 {
+		if st_m == 3 || st_k == 3 || (st_m != 0 && st_m != 0x800000000000000a) || (st_k != 0 && st_k != 0x800000000000000a) {
+			C.aegis_fail(0x45, st_m)
+		}
 	}
 	mut elf := core.Elf64Info{}
 	if !core.parse_elf64_header(unsafe { &u8(file_addr) }, file_size, &elf) {

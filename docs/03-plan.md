@@ -56,21 +56,29 @@ Exit criteria met:
   and full Limine base rev 6 feature set (framebuffer, cmdline, TPM log,
   entropy, performance, IOMMU policy).
 
-## P2 — Authenticated boot
+## P2 — Authenticated boot (core complete, 2026-12-24)
 
-Deliverables:
-- Canonical binary manifest format + encoder/decoder in V (host + target).
-- Signature verification against enrolled key/hash; `.sbat` section.
-- TPM2 PCR 5/11/12/13 measurements and deterministic TCG2 event log capture;
-  signed expected-PCR policy.
-- Anti-rollback with TPM NV monotonic version + OS-side bless service design.
-- BLS fixed-width boot counting and A/B assessment.
+Delivered:
+- `src/core/sha256.v` + NIST vector tests (empty, "abc", 55/64/67-byte inputs).
+- `src/core/manifest.v`: 96-byte canonical binary manifest with strict field
+  validation and digest computation (host + target).
+- `tools/sign.v`: generates `build/aegis.mft` and `build/enrolled_hash.v`.
+- `tools/build.v --enroll`: pins the manifest SHA-256 into the loader PE;
+  `--verified-local` builds an explicitly dev-only variant that enforces
+  manifest/kernel hashes without requiring the UEFI Secure Boot variable.
+- `src/efi/entry.c`: `SecureBoot`/`SetupMode` UEFI variable check and
+  `EFI_TCG2_PROTOCOL.HashLogExtendEvent` measurement into PCR 11
+  (`AEGIS_MANIFEST`, `AEGIS_KERNEL`, EV_IPL, canonical order per UAPI.5).
+- Fail-closed codes: `0x40` Secure Boot inactive, `0x41` bad manifest,
+  `0x42` enrolled digest mismatch, `0x43` hash failure, `0x44` kernel digest
+  mismatch, `0x45` required TPM unavailable.
 
-Exit criteria:
-- QEMU + swtpm Secure Boot suite passes positive boot and rejects: modified
-  manifest, kernel, initrd, cmdline, DTB, unsigned addon, expired version,
-  Secure Boot disabled / Setup Mode.
-- PCR values match UAPI.7 / UAPI.5 expectations with no double measurement.
+Remaining:
+- TPM NV monotonic anti-rollback counter and OS-side bless service.
+- BLS fixed-width boot counting / A/B assessment.
+- Full Secure Boot signing + swtpm QEMU suite (requires `sbsign` +
+  `virt-fw-vars`, or in-UEFI key enrollment).
+- `.sbat` section and signed expected-PCR policy (`.pcrsig`).
 
 ## P3 — Multi-OS and UX
 

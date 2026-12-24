@@ -40,7 +40,8 @@ addons, so they add breadth without enlarging the authenticated attack surface.
 - [x] P0 host parser tests (`v test src/core`)
 - [x] P1: x86_64 core loader boots `loom` in QEMU/OVMF (aarch64 loader starts)
 - [ ] P1: aarch64 handoff, SMP AP startup, full Limine rev 6 features
-- [ ] P2: signed manifest, TPM measurements, anti-rollback
+- [x] P2: canonical SHA-256 manifest, enrolled digest, Secure Boot / TPM PCR 11
+- [ ] P2: anti-rollback NV counter, BLS boot counting, full PKI test suite
 - [ ] P3: BLS/UKI, Multiboot2, chainload, signed UX module
 - [ ] P4: fuzzing CI, signed addon ABI, extra filesystems
 

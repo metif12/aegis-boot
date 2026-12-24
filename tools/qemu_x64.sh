@@ -10,8 +10,14 @@ mformat -i "$IMG" -C -h 64 -s 32 -t 64 ::
 mmd -i "$IMG" ::/EFI
 mmd -i "$IMG" ::/EFI/BOOT
 mcopy -i "$IMG" build/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
-if [ -f ../loom/target/loom.elf ]; then
-    mcopy -i "$IMG" ../loom/target/loom.elf ::/loom.elf
+KERNEL_SRC=${AEGIS_KERNEL:-../loom/target/loom.elf}
+MFT_SRC=${AEGIS_MFT:-build/aegis.mft}
+if [ -f "$KERNEL_SRC" ]; then
+    mcopy -i "$IMG" "$KERNEL_SRC" ::/loom.elf
+fi
+if [ -f "$MFT_SRC" ]; then
+    mmd -i "$IMG" ::/BOOT 2>/dev/null || true
+    mcopy -i "$IMG" "$MFT_SRC" ::/BOOT/AEGIS.MFT
 fi
 mdir -i "$IMG" ::/EFI/BOOT
 

@@ -39,6 +39,46 @@ typedef struct {
 extern const EFI_GUID aegis_guid_loaded_image;
 extern const EFI_GUID aegis_guid_simple_file_system;
 extern const EFI_GUID aegis_guid_file_info;
+extern const EFI_GUID aegis_guid_global_variable;
+extern const EFI_GUID aegis_guid_tcg2;
+
+typedef struct {
+    uint64_t Signature;
+    uint32_t Revision;
+    uint32_t HeaderSize;
+    uint32_t CRC32;
+    uint32_t Reserved;
+} EFI_TABLE_HEADER;
+
+/* Prefix of EFI_RUNTIME_SERVICES through GetVariable (EDK2 UefiSpec.h). */
+typedef EFI_STATUS (*EFI_GET_VARIABLE)(CHAR16 *VariableName, EFI_GUID *VendorGuid,
+                                       uint32_t *Attributes, uint64_t *DataSize,
+                                       void *Data);
+
+typedef struct {
+    EFI_TABLE_HEADER Hdr;
+    void *GetTime;
+    void *SetTime;
+    void *GetWakeupTime;
+    void *SetWakeupTime;
+    void *SetVirtualAddressMap;
+    void *ConvertPointer;
+    EFI_GET_VARIABLE GetVariable;
+} EFI_RUNTIME_SERVICES_PREFIX;
+
+/* TCG EFI Protocol 2.0 (EDK2 Tcg2Protocol.h). */
+typedef struct EFI_TCG2_PROTOCOL EFI_TCG2_PROTOCOL;
+struct EFI_TCG2_PROTOCOL {
+    void *GetCapability;
+    void *GetEventLog;
+    EFI_STATUS (*HashLogExtendEvent)(EFI_TCG2_PROTOCOL *This, uint64_t Flags,
+                                     uint64_t DataToHash, uint64_t DataToHashLen,
+                                     void *EfiTcgEvent);
+    void *SubmitCommand;
+    void *GetActivePcrBanks;
+    void *SetActivePcrBanks;
+    void *GetResultOfSetActivePcrBanks;
+};
 
 typedef struct EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL;
 
@@ -54,14 +94,6 @@ struct EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL {
     void *EnableCursor;
     void *Mode;
 };
-
-typedef struct {
-    uint64_t Signature;
-    uint32_t Revision;
-    uint32_t HeaderSize;
-    uint32_t CRC32;
-    uint32_t Reserved;
-} EFI_TABLE_HEADER;
 
 typedef enum {
     EfiReservedMemoryType,
@@ -196,7 +228,7 @@ typedef struct {
     EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *ConOut;
     EFI_HANDLE StandardErrorHandle;
     EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *StdErr;
-    void *RuntimeServices;
+    EFI_RUNTIME_SERVICES_PREFIX *RuntimeServices;
     EFI_BOOT_SERVICES *BootServices;
     uint64_t NumberOfTableEntries;
     void *ConfigurationTable;
@@ -224,5 +256,8 @@ void aegis_copy(uint64_t dest, uint64_t src, uint64_t len);
 void aegis_zero(uint64_t dest, uint64_t len);
 void aegis_fail(uint64_t code, uint64_t value);
 void aegis_vheap_init(uint64_t base, uint64_t size);
+int aegis_secure_boot_active(void);
+uint64_t aegis_tpm_measure(uint32_t pcr, uint64_t data_addr, uint64_t data_len,
+                           const char *description);
 
 #endif

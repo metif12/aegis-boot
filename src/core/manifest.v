@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: MIT
+module core
+
+// Canonical fixed-layout authenticated boot manifest (96 bytes, little-endian).
+// No text grammar, no variable-length fields, no allocations.
+pub const manifest_size = u64(96)
+pub const manifest_version = u32(1)
+
+pub const manifest_flag_require_tpm = u32(1 << 0)
+pub const manifest_flag_require_secureboot = u32(1 << 1)
+
+pub struct Manifest {
+	pub     version      u32
+	pub     flags        u32
+	pub     total_len    u64
+	pub     min_version  u64
+	pub     kernel_size  u64
+	pub     kernel_hash  [32]u8
+	pub     boot_version u64
+	pub     cmdline_len  u32
+	pub     digest       [32]u8 // SHA-256 of the 96-byte manifest
+}
+
+pub fn parse_manifest(buf &u8, len u64, mut out &Manifest) bool {
+	if len < manifest_size {
+		return false
+	}
+	mut magic := u64(0)
+	if !read_le64(buf, len, 0, &magic) || magic != manifest_magic {
+		return false
+	}
+	if !read_le32(buf, len, 8, &out.version) || out.version != manifest_version {
+		return false
+	}
+	if !read_le32(buf, len, 12, &out.flags) {
+		return false
+	}
+	if !read_le64(buf, len, 16, &out.total_len) || out.total_len != manifest_size {
+		return false
+	}
+	if !read_le64(buf, len, 24, &out.min_version) {
+		return false
+	}
+	mut entry_count := u32(0)
+	if !read_le32(buf, len, 32, &entry_count) || entry_count != 1 {
+		return false
+	}
+	if !read_le64(buf, len, 40, &out.kernel_size) || out.kernel_size == 0 {
+		return false
+	}
+	for i := 0; i < 32; i++ {
+		unsafe {
+			out.kernel_hash[i] = buf[48 + i]
+		}
+	}
+	if !read_le64(buf, len, 80, &out.boot_version) || out.boot_version < out.min_version {
+		return false
+	}
+	if !read_le32(buf, len, 88, &out.cmdline_len) || out.cmdline_len > 4096 {
+		return false
+	}
+	return sha256_sum(buf, manifest_size, &out.digest)
+}
+
+pub fn manifest_is_zero_hash(hash &[32]u8) bool {
+	for i := 0; i < 32; i++ {
+		if hash[i] != 0 {
+			return false
+		}
+	}
+	return true
+}

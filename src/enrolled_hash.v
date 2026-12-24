@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: MIT
+// All-zero digest = developer (unauthenticated) mode.
+// Generated into src/enrolled_hash.v by tools/build.v; use --enroll to pin
+// the manifest digest produced by tools/sign.v.
+const enrolled_sha256 = [
+	u8(0),
+	u8(0),
+	u8(0),
+	u8(0),
+	u8(0),
+	u8(0),
+	u8(0),
+	u8(0),
+	u8(0),
+	u8(0),
+	u8(0),
+	u8(0),
+	u8(0),
+	u8(0),
+	u8(0),
+	u8(0),
+	u8(0),
+	u8(0),
+	u8(0),
+	u8(0),
+	u8(0),
+	u8(0),
+	u8(0),
+	u8(0),
+	u8(0),
+	u8(0),
+	u8(0),
+	u8(0),
+	u8(0),
+	u8(0),
+	u8(0),
+	u8(0),
+]!
