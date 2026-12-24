@@ -209,6 +209,95 @@ uint64_t aegis_boot_read_file(char *ascii_path, uint64_t *size) {
     return addr;
 }
 
+/* Enumerate ASCII file names in a directory on any SFS volume.
+ * out_names holds max_names slots of name_cap bytes each; out_lens receives
+ * the NUL-excluded length of each name. Returns the number of entries. */
+uint64_t aegis_enum_dir(char *ascii_dir, char *out_names, uint64_t name_cap,
+                        uint32_t *out_lens, uint64_t max_names) {
+    if (g_bs == 0 || ascii_dir == 0 || out_names == 0 || out_lens == 0 ||
+        name_cap < 2 || max_names == 0 || max_names > 64) {
+        return 0;
+    }
+    uint64_t handle_count = 0;
+    EFI_HANDLE *handles = 0;
+    EFI_STATUS st = ((EFI_LOCATE_HANDLE_BUFFER)g_bs->LocateHandleBuffer)(
+        2, (EFI_GUID *)&aegis_guid_simple_file_system, 0, &handle_count, &handles);
+    if (st != EFI_SUCCESS || handles == 0 || handle_count == 0) {
+        return 0;
+    }
+    CHAR16 dir_name[256];
+    ascii_to_ucs2(ascii_dir, dir_name, 256);
+    uint64_t count = 0;
+    for (uint64_t h = 0; h < handle_count && count < max_names; h++) {
+        void *sfs_iface = 0;
+        st = g_bs->HandleProtocol(handles[h], (EFI_GUID *)&aegis_guid_simple_file_system, &sfs_iface);
+        if (st != EFI_SUCCESS || sfs_iface == 0) {
+            continue;
+        }
+        EFI_FILE_PROTOCOL *root = 0;
+        st = ((EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *)sfs_iface)->OpenVolume(sfs_iface, &root);
+        if (st != EFI_SUCCESS || root == 0) {
+            continue;
+        }
+        EFI_FILE_PROTOCOL *dir = 0;
+        st = root->Open(root, &dir, dir_name, 1 /* EFI_FILE_MODE_READ */, 0);
+        if (st != EFI_SUCCESS || dir == 0) {
+            continue;
+        }
+        uint8_t info[512];
+        for (;;) {
+            uint64_t got = sizeof(info);
+            st = dir->Read(dir, &got, info);
+            if (st != EFI_SUCCESS || got < 80) {
+                break;
+            }
+            uint64_t info_size = 0;
+            for (int i = 0; i < 8; i++) {
+                info_size |= (uint64_t)info[i] << (i * 8);
+            }
+            if (info_size < 80 || info_size > sizeof(info)) {
+                break;
+            }
+            const CHAR16 *name = (const CHAR16 *)(const void *)(info + 80);
+            uint64_t max_chars = (info_size - 80) / 2;
+            uint64_t chars = 0;
+            while (chars < max_chars && name[chars] != 0) {
+                chars++;
+            }
+            if (chars == 0 || chars >= name_cap - 1 || name_cap > 256) {
+                continue;
+            }
+            uint64_t j = 0;
+            int ascii_ok = 1;
+            for (; j < chars; j++) {
+                if (name[j] > 127) {
+                    ascii_ok = 0;
+                    break;
+                }
+                out_names[count * name_cap + j] = (char)name[j];
+            }
+            if (!ascii_ok) {
+                continue;
+            }
+            if (chars == 1 && out_names[count * name_cap] == '.') {
+                continue;
+            }
+            if (chars == 2 && out_names[count * name_cap] == '.' &&
+                out_names[count * name_cap + 1] == '.') {
+                continue;
+            }
+            out_names[count * name_cap + j] = 0;
+            out_lens[count] = (uint32_t)j;
+            count++;
+            if (count >= max_names) {
+                break;
+            }
+        }
+        dir->Close(dir);
+    }
+    return count;
+}
+
 /* Chainload another UEFI PE/COFF image through firmware LoadImage/StartImage,
  * so Secure Boot Authenticode verification is performed by the firmware. */
 uint64_t aegis_boot_chainload(char *ascii_path) {

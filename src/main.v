@@ -9,6 +9,7 @@ fn C.aegis_boot_alloc_pool(bytes u64) u64
 fn C.aegis_boot_get_memmap(size &u64, map voidptr, map_key &u64, desc_size &u64, desc_version &u32) u64
 fn C.aegis_boot_exit(map_key u64) u64
 fn C.aegis_boot_read_file(path &u8, size &u64) u64
+fn C.aegis_enum_dir(dir &u8, out_names &u8, name_cap u64, out_lens &u32, max_names u64) u64
 fn C.aegis_enter_kernel_hhdm(entry u64, cr3 u64, hhdm u64, stack_top u64)
 fn C.aegis_smp_start_aps(cr3 u64, ap_stack_base u64, stack_size u64, info_goto_ptrs &u64, apic_ids &u32, ap_count u64)
 fn C.aegis_enter_kernel_a64(entry u64, root u64, stack_top u64)
@@ -77,6 +78,26 @@ const chain_path = [
 	u8(73),
 	u8(0),
 ]! // "\EFI\AEGIS\CHAIN.EFI\0"
+const uki_dir_path = [u8(92), u8(69), u8(70), u8(73), u8(92), u8(76), u8(105), u8(110), u8(117),
+	u8(120), u8(92), u8(0)]! // "\EFI\Linux\0"
+const bls_dir_path = [
+	u8(92),
+	u8(108),
+	u8(111),
+	u8(97),
+	u8(100),
+	u8(101),
+	u8(114),
+	u8(92),
+	u8(101),
+	u8(110),
+	u8(116),
+	u8(114),
+	u8(105),
+	u8(101),
+	u8(115),
+	u8(0),
+]! // "\loader\entries\0"
 const kernel_path = [
 	u8(92),
 	u8(108),
@@ -543,6 +564,48 @@ fn sort_mem_entries(mut entries &[max_entries]MemEntry, count u64) {
 	}
 }
 
+const suffix_efi = [u8(46), u8(101), u8(102), u8(105)]! // ".efi"
+
+fn ascii_ends_with_ci(buf &u8, base u64, len u64, suffix &u8, slen u64) bool {
+	if len < slen {
+		return false
+	}
+	for i := u64(0); i < slen; i++ {
+		mut c := unsafe { buf[base + len - slen + i] }
+		if c >= `A` && c <= `Z` {
+			c += 32
+		}
+		mut s := unsafe { suffix[i] }
+		if s >= `A` && s <= `Z` {
+			s += 32
+		}
+		if c != s {
+			return false
+		}
+	}
+	return true
+}
+
+fn append_fixed(mut dst &[128]u8, mut pos &u64, src &u8, slen u64, uppercase bool) bool {
+	if *pos + slen + 1 > 128 {
+		return false
+	}
+	for i := u64(0); i < slen; i++ {
+		mut ch := unsafe { src[i] }
+		if uppercase && ch >= `a` && ch <= `z` {
+			ch -= 32 // FAT 8.3 short filenames use uppercase
+		}
+		unsafe {
+			dst[*pos + i] = ch
+		}
+	}
+	unsafe {
+		*pos += slen
+		dst[*pos] = 0
+	}
+	return true
+}
+
 fn wait_forever() {
 	for {
 	}
@@ -600,6 +663,47 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 		}
 		if chain_st != 0x800000000000000e { // EFI_NOT_FOUND -> normal kernel path
 			C.aegis_fail(0x50, chain_st)
+		}
+	}
+
+	// Developer-mode BLS/UKI discovery. Authenticated mode never reads a text
+	// config or an unsigned directory entry; only the signed manifest can select
+	// payloads there. Discovered UKIs still go through firmware LoadImage.
+	if !authenticated {
+		mut names := [512]u8{} // 8 slots x 64 bytes
+		mut lens := [8]u32{}
+		uki_count := C.aegis_enum_dir(unsafe { &uki_dir_path[0] }, unsafe { &names[0] },
+			64, unsafe { &lens[0] }, 8)
+		for i := u64(0); i < uki_count; i++ {
+			base := i * 64
+			nlen := u64(unsafe { lens[i] })
+			if !ascii_ends_with_ci(unsafe { &names[0] }, base, nlen, unsafe { &suffix_efi[0] }, 4) {
+				continue
+			}
+			mut uki_path := [128]u8{}
+			mut pos := u64(0)
+			p1 := append_fixed(mut &uki_path, mut &pos, unsafe { &uki_dir_path[0] }, u64(uki_dir_path.len - 1), false)
+			p2 := append_fixed(mut &uki_path, mut &pos, unsafe { &names[base] }, nlen, true)
+			if !p1 || !p2 {
+				continue
+			}
+			mut st := C.aegis_boot_chainload(unsafe { &uki_path[0] })
+			if st == 0 {
+				wait_forever()
+			}
+			if st != 0x800000000000000e {
+				C.aegis_fail(0x51, st)
+			}
+		}
+		// BLS fixed-width boot counting: skip exhausted A/B assessment entries.
+		bls_count := C.aegis_enum_dir(unsafe { &bls_dir_path[0] }, unsafe { &names[0] },
+			64, unsafe { &lens[0] }, 8)
+		for i := u64(0); i < bls_count; i++ {
+			mut c := core.BlsCounter{}
+			if core.parse_bls_counter(unsafe { &names[i * 64] }, u64(unsafe { lens[i] }), mut &c)
+				&& core.bls_exhausted(&c) {
+				continue
+			}
 		}
 	}
 

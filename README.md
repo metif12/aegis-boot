@@ -48,7 +48,9 @@ addons, so they add breadth without enlarging the authenticated attack surface.
 - [x] P2: BLS fixed-width boot counting core, full Secure Boot PKI test suite
   (`tools/secureboot_swtpm_test.sh`); swtpm NV phase blocked on WSL QEMU SMM
 - [x] P3: firmware-verified UEFI chainload with signed-manifest policy gate
-- [ ] P3: BLS Type #1/#2 + UKI discovery, Multiboot2, signed UX module
+- [x] P3: developer-mode BLS/UKI discovery (`\EFI\Linux\*.efi`), BLS fixed-width
+  boot-count assessment, GOP framebuffer + extended Limine rev 6 responses
+- [ ] P3: BLS Type #1 config/linux/initrd loader, Multiboot2, signed UX module
 - [x] P4: deterministic host parser fuzz corpus + manifest tamper property
 - [ ] P4: CI fuzzing (ASan/UBSan), signed addon ABI, extra filesystems
 
