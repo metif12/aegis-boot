@@ -320,6 +320,10 @@ void aegis_enter_kernel_hhdm(uint64_t entry, uint64_t cr3, uint64_t hhdm,
 void aegis_smp_start_aps(uint64_t cr3, uint64_t ap_stack_base, uint64_t stack_size,
                          const uint64_t *info_goto_ptrs, const uint32_t *apic_ids,
                          uint64_t ap_count);
+void aegis_smp_start_aps_a64(uint64_t root, uint64_t ap_stack_base,
+                             uint64_t stack_size, const uint64_t *info_goto_ptrs,
+                             const uint32_t *mpidrs, uint64_t ap_count,
+                             uint64_t hhdm_offset);
 void aegis_enter_kernel_a64(uint64_t entry, uint64_t root, uint64_t stack_top);
 void aegis_quiesce_interrupts(void);
 uint64_t aegis_read64(uint64_t addr);

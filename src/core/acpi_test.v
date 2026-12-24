@@ -38,3 +38,30 @@ fn test_madt_apic_discovery() {
 	assert !parse_madt_apics(unsafe { &madt[0] }, u64(madt.len), mut &ids, mut &count)
 	assert table_signature(unsafe { &madt[0] }, u64(madt.len)) == u64(`A`) | u64(`P`) << 8 | u64(`I`) << 16 | u64(`C`) << 24
 }
+
+fn test_madt_gicc_mpidr_discovery() {
+	// MADT header (36) + 8 reserved + GICC (80 bytes, ACPI 6.2+) + GICC (16, legacy)
+	mut madt := []u8{len: 44 + 80 + 16}
+	madt[0] = `A`
+	madt[1] = `P`
+	madt[2] = `I`
+	madt[3] = `C`
+	madt[4] = u8(madt.len)
+	madt[44] = 11 // GICC
+	madt[45] = 80
+	madt[44 + 12] = 1 // enabled
+	madt[44 + 72] = 2 // Aff0=2
+	madt[44 + 73] = 1 // Aff1=1 (MPIDR bits 15:8)
+	madt[44 + 80] = 11 // legacy GICC without arm_mpidr
+	madt[44 + 80 + 1] = 16
+	madt[44 + 80 + 8] = 3 // UID = MPIDR
+	madt[44 + 80 + 12] = 1 // enabled
+
+	mut ids := [max_cpus]u32{}
+	mut count := u64(0)
+	assert parse_madt_gicc(unsafe { &madt[0] }, u64(madt.len), mut &ids, mut &count)
+	assert count == 2
+	assert ids[0] == 0x102
+	assert ids[1] == 3
+	assert !parse_madt_gicc(unsafe { &madt[0] }, 10, mut &ids, mut &count)
+}

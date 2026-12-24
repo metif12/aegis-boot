@@ -21,18 +21,19 @@ if [ -f "$MFT_SRC" ]; then
     mcopy -i "$IMG" "$MFT_SRC" ::/BOOT/AEGIS.MFT
 fi
 
+SMP=${AEGIS_AA64_SMP:-4}
 if command -v wslpath > /dev/null 2>&1; then
     QEMU=$AEGIS_QEMU_AA64
     BIOS=$AEGIS_AAVMF
     "$AEGIS_TIMEOUT" 25 "$QEMU" \
-      -machine virt -m 256 -cpu cortex-a57 \
+      -machine virt -m 256 -smp "$SMP" -cpu cortex-a57 \
       -bios "$(wslpath -w "$BIOS")" \
       -drive "file=$(wslpath -w "$(realpath "$IMG")")",format=raw \
       -nographic -monitor none \
       > build/qemu_aa64.log 2>&1 || true
 else
     "$AEGIS_TIMEOUT" 25 "$AEGIS_QEMU_AA64" \
-      -machine virt -m 256 -cpu cortex-a57 \
+      -machine virt -m 256 -smp "$SMP" -cpu cortex-a57 \
       -bios "$AEGIS_AAVMF" \
       -drive "file=$IMG",format=raw \
       -nographic -monitor none \

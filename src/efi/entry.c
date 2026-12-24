@@ -99,7 +99,9 @@ uint32_t aegis_bsp_lapic_id(void) {
     __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1));
     return b >> 24;
 #else
-    return 0; /* aarch64 SMP discovery pending */
+    uint64_t mpidr = 0;
+    __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
+    return (uint32_t)(mpidr & 0x0fffffffu); /* Aff3..Aff0 */
 #endif
 }
 
@@ -496,7 +498,90 @@ void aegis_quiesce_interrupts(void) {
     __asm__ volatile("movb $0xff, %0" : : "m"(*(volatile uint8_t *)0xa1));
 }
 
-#else /* aarch64: handoff implementation pending */
+#else /* aarch64 */
+
+/* PSCI CPU_ON via HVC (QEMU virt EDK2 / hypervisor conduit), with SMC
+ * fallback for EL3 firmware using the secure monitor conduit. */
+#define PSCI_VERSION_FID 0x84000000ULL
+#define PSCI_CPU_ON_FID  0xc4000003ULL
+
+static uint64_t aegis_psci_smc(uint64_t fid, uint64_t arg1, uint64_t arg2,
+                               uint64_t arg3, int use_hvc) {
+    register uint64_t x0 __asm__("x0") = fid;
+    register uint64_t x1 __asm__("x1") = arg1;
+    register uint64_t x2 __asm__("x2") = arg2;
+    register uint64_t x3 __asm__("x3") = arg3;
+    if (use_hvc) {
+        __asm__ volatile("hvc #0" : "+r"(x0)
+                         : "r"(x1), "r"(x2), "r"(x3)
+                         : "memory");
+    } else {
+        __asm__ volatile("smc #0" : "+r"(x0)
+                         : "r"(x1), "r"(x2), "r"(x3)
+                         : "memory");
+    }
+    return x0;
+}
+
+extern const uint8_t aegis_a64_ap_entry[];
+
+/* Bring up secondary aarch64 CPUs via PSCI CPU_ON. The AP trampoline enables
+ * our translation tables and parks until the kernel writes goto_address,
+ * matching the x86_64 INIT/SIPI park semantics. Must run before EBS. */
+void aegis_smp_start_aps_a64(uint64_t root, uint64_t ap_stack_base,
+                             uint64_t stack_size, const uint64_t *info_goto_ptrs,
+                             const uint32_t *mpidrs, uint64_t ap_count,
+                             uint64_t hhdm_offset) {
+    if (ap_count == 0 || g_bs == 0) {
+        return;
+    }
+    int use_hvc = 1;
+    uint64_t ver = aegis_psci_smc(PSCI_VERSION_FID, 0, 0, 0, 1);
+    if ((int64_t)ver < 0) {
+        use_hvc = 0;
+        ver = aegis_psci_smc(PSCI_VERSION_FID, 0, 0, 0, 0);
+    }
+    if ((int64_t)ver < 0) {
+        aegis_fail(0x58, ver);
+    }
+
+    /* Same translation attributes as aegis_enter_kernel_a64. */
+    uint64_t mair = 0x00ffULL;
+    uint64_t tcr = (16ULL) | (16ULL << 16) |
+                   (3ULL << 12) | (1ULL << 10) | (1ULL << 8) |
+                   (3ULL << 28) | (1ULL << 26) | (1ULL << 24);
+    uint64_t sctlr_bits = (1ULL << 0) | (1ULL << 2) | (1ULL << 12);
+    uint64_t sctlr_clear = (1ULL << 35);
+
+    void *raw_ctx = 0;
+    if (g_bs->AllocatePool(EfiLoaderData, ap_count * 64, &raw_ctx) != EFI_SUCCESS) {
+        aegis_fail(0x59, ap_count);
+    }
+    /* PSCI CPU_ON enters with MMU off: clean context to PoC first. */
+    for (uint64_t off = 0; off < ap_count * 64; off += 4) {
+        __asm__ volatile("dc cvac, %0" :: "r"((uintptr_t)raw_ctx + off) : "memory");
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+
+    uint64_t entry_pa = (uint64_t)(uintptr_t)aegis_a64_ap_entry;
+    for (uint64_t i = 0; i < ap_count; i++) {
+        volatile uint64_t *ctx = (volatile uint64_t *)((uintptr_t)raw_ctx + i * 64);
+        ctx[0] = root;
+        ctx[1] = tcr;
+        ctx[2] = mair;
+        ctx[3] = sctlr_bits;
+        ctx[4] = sctlr_clear;
+        ctx[5] = info_goto_ptrs[i]; /* physical address of goto_address */
+        ctx[6] = info_goto_ptrs[i] - 24 + hhdm_offset; /* aarch64 limine_smp_info VA */
+        ctx[7] = ap_stack_base + stack_size * (i + 1);
+        __asm__ volatile("dc cvac, %0; dsb sy" :: "r"(ctx) : "memory");
+        uint64_t st = aegis_psci_smc(PSCI_CPU_ON_FID, mpidrs[i],
+                                     entry_pa, (uint64_t)(uintptr_t)ctx, use_hvc);
+        if ((int64_t)st < 0) {
+            aegis_fail(0x5a, (st << 8) | i);
+        }
+    }
+}
 
 void aegis_enter_kernel_hhdm(uint64_t entry, uint64_t cr3, uint64_t hhdm,
                              uint64_t stack_top) {

@@ -12,6 +12,7 @@ fn C.aegis_boot_read_file(path &u8, size &u64) u64
 fn C.aegis_enum_dir(dir &u8, out_names &u8, name_cap u64, out_lens &u32, max_names u64) u64
 fn C.aegis_enter_kernel_hhdm(entry u64, cr3 u64, hhdm u64, stack_top u64)
 fn C.aegis_smp_start_aps(cr3 u64, ap_stack_base u64, stack_size u64, info_goto_ptrs &u64, apic_ids &u32, ap_count u64)
+fn C.aegis_smp_start_aps_a64(root u64, ap_stack_base u64, stack_size u64, info_goto_ptrs &u64, mpidrs &u32, ap_count u64, hhdm_offset u64)
 fn C.aegis_enter_kernel_a64(entry u64, root u64, stack_top u64)
 fn C.aegis_quiesce_interrupts()
 fn C.aegis_read64(addr u64) u64
@@ -517,8 +518,14 @@ fn discover_aps(bsp_id u64, mut apic_ids &[core.max_cpus]u32, mut ap_count &u64)
 		}
 		mut found := [core.max_cpus]u32{}
 		mut found_count := u64(0)
-		if !core.parse_madt_apics(unsafe { &u8(addr) }, madt_len, mut &found, mut &found_count) {
-			continue
+		$if aegis_arm64 ? {
+			if !core.parse_madt_gicc(unsafe { &u8(addr) }, madt_len, mut &found, mut &found_count) {
+				continue
+			}
+		} $else {
+			if !core.parse_madt_apics(unsafe { &u8(addr) }, madt_len, mut &found, mut &found_count) {
+				continue
+			}
 		}
 		for j := u64(0); j < found_count; j++ {
 			id := unsafe { found[j] }
@@ -948,29 +955,52 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 	bsp_id := u64(C.aegis_bsp_lapic_id())
 	mut apic_ids := [core.max_cpus]u32{}
 	mut ap_count := u64(0)
-	$if !aegis_arm64 ? {
-		discover_aps(bsp_id, mut &apic_ids, mut &ap_count)
-	}
+	discover_aps(bsp_id, mut &apic_ids, mut &ap_count)
 	cpu_count := 1 + ap_count
-	smp_resp := alloc_pool(32)
+	mut smp_resp_bytes := u64(32)
+	$if aegis_arm64 ? {
+		smp_resp_bytes = 40
+	}
+	smp_resp := alloc_pool(smp_resp_bytes)
 	smp_cpus := alloc_pool(cpu_count * 8) // array of pointers to limine_smp_info
-	smp_infos := alloc_pool(cpu_count * 32)
+	mut info_stride := u64(32)
+	$if aegis_arm64 ? {
+		info_stride = 40 // aarch64 limine_smp_info: processor_id, gic_iface_no, mpidr, reserved, goto_address, extra_argument
+	}
+	smp_infos := alloc_pool(cpu_count * info_stride)
 	mut info_goto_ptrs := [core.max_cpus]u64{}
 	C.aegis_write64(smp_resp, 0) // revision
 	C.aegis_write64(smp_resp + 8, 0) // flags
-	C.aegis_write64(smp_resp + 12, bsp_id) // bsp_lapic_id (u32)
-	C.aegis_write64(smp_resp + 16, cpu_count)
-	C.aegis_write64(smp_resp + 24, smp_cpus + hhdm_offset)
+	$if aegis_arm64 ? {
+		C.aegis_write64(smp_resp + 16, bsp_id) // bsp_mpidr (u64)
+		C.aegis_write64(smp_resp + 24, cpu_count)
+		C.aegis_write64(smp_resp + 32, smp_cpus + hhdm_offset)
+	} $else {
+		C.aegis_write64(smp_resp + 12, bsp_id) // bsp_lapic_id (u32)
+		C.aegis_write64(smp_resp + 16, cpu_count)
+		C.aegis_write64(smp_resp + 24, smp_cpus + hhdm_offset)
+	}
 	for i := u64(0); i < cpu_count; i++ {
-		info := smp_infos + i * 32
+		info := smp_infos + i * info_stride
 		C.aegis_write64(smp_cpus + i * 8, info + hhdm_offset)
 		C.aegis_write64(info, i) // processor_id (ACPI UID approximation)
-		C.aegis_write64(info + 4, if i == 0 { bsp_id } else { u64(unsafe { apic_ids[i - 1] }) }) // lapic_id
-		C.aegis_write64(info + 16, 0) // goto_address = 0
-		C.aegis_write64(info + 24, 0) // extra_argument
-		if i > 0 {
-			unsafe {
-				info_goto_ptrs[i - 1] = info + 16 + hhdm_offset
+		$if aegis_arm64 ? {
+			C.aegis_write64(info + 8, if i == 0 { bsp_id } else { u64(unsafe { apic_ids[i - 1] }) }) // mpidr
+			C.aegis_write64(info + 24, 0) // goto_address = 0
+			C.aegis_write64(info + 32, 0) // extra_argument
+			if i > 0 {
+				unsafe {
+					info_goto_ptrs[i - 1] = info + 24 + hhdm_offset
+				}
+			}
+		} $else {
+			C.aegis_write64(info + 4, if i == 0 { bsp_id } else { u64(unsafe { apic_ids[i - 1] }) }) // lapic_id
+			C.aegis_write64(info + 16, 0) // goto_address = 0
+			C.aegis_write64(info + 24, 0) // extra_argument
+			if i > 0 {
+				unsafe {
+					info_goto_ptrs[i - 1] = info + 16 + hhdm_offset
+				}
 			}
 		}
 	}
@@ -1133,7 +1163,12 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 		C.aegis_fail(0x1c, stack_pages)
 	}
 	stack_top := (stack_base + requested_stack_size) & ~u64(15)
-	$if !aegis_arm64 ? {
+	$if aegis_arm64 ? {
+		if ap_count > 0 {
+			C.aegis_smp_start_aps_a64(pt_root, stack_base, requested_stack_size,
+				unsafe { &info_goto_ptrs[0] }, unsafe { &apic_ids[0] }, ap_count, hhdm_offset)
+		}
+	} $else {
 		if ap_count > 0 {
 			C.aegis_smp_start_aps(pt_root, stack_base, requested_stack_size,
 				unsafe { &info_goto_ptrs[0] }, unsafe { &apic_ids[0] }, ap_count)

@@ -18,6 +18,9 @@ build_one() {
     if [ "$arch" = "x64" ]; then
         clang -target "$triple" -c src/efi/ap_trampoline.S -o build/ap_trampoline_x64.o
         objs="$objs build/ap_trampoline_x64.o"
+    else
+        clang -target "$triple" -c src/efi/ap_trampoline_a64.S -o build/ap_trampoline_aa64.o
+        objs="$objs build/ap_trampoline_aa64.o"
     fi
     lld-link -flavor link /subsystem:efi_application /entry:EfiMain /opt:ref \
         "/machine:${machine}" "/out:build/${out}" $objs

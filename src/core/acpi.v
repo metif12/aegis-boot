@@ -30,6 +30,63 @@ fn read_u32(buf &u8, len u64, off u64, out &u32) bool {
 	return read_le32(buf, len, off, out)
 }
 
+fn read_u64(buf &u8, len u64, off u64, out &u64) bool {
+	return read_le64(buf, len, off, out)
+}
+
+// Extract enabled ARM GICC MPIDRs from an ACPI MADT ("APIC") table.
+// GICC is Type 11: [8..12]=ACPI UID, [12..16]=Flags, [72..80]=ARM MPIDR
+// when the entry is ACPI 6.2+ length >= 80; otherwise UID is the MPIDR.
+pub fn parse_madt_gicc(buf &u8, len u64, mut out &[max_cpus]u32, mut count &u64) bool {
+	unsafe {
+		*count = 0
+	}
+	if len < 8 || table_signature(buf, len) != u64(`A`) | u64(`P`) << 8 | u64(`I`) << 16 | u64(`C`) << 24 {
+		return false
+	}
+	madt_len := table_length(buf, len)
+	if madt_len < 44 || madt_len > len {
+		return false
+	}
+	for off := u64(44); off + 2 <= madt_len; {
+		entry_type := unsafe { buf[off] }
+		entry_len := u64(unsafe { buf[off + 1] })
+		if entry_len < 2 || off + entry_len > madt_len {
+			return false
+		}
+		if entry_type == 11 && entry_len >= 16 {
+			mut flags := u32(0)
+			if !read_u32(buf, madt_len, off + 12, &flags) {
+				return false
+			}
+			if (flags & 1) != 0 {
+				mut mpidr := u64(0)
+				if entry_len >= 80 {
+					if !read_u64(buf, madt_len, off + 72, &mpidr) {
+						return false
+					}
+				}
+				if mpidr == 0 {
+					mut uid := u32(0)
+					if !read_u32(buf, madt_len, off + 8, &uid) {
+						return false
+					}
+					mpidr = u64(uid)
+				}
+				c := unsafe { *count }
+				if c < max_cpus {
+					unsafe {
+						out[c] = u32(mpidr & 0x0fffffff) // Aff3..Aff0, PSCI CPU_ON format
+						*count = c + 1
+					}
+				}
+			}
+		}
+		off += entry_len
+	}
+	return true
+}
+
 // Extract enabled Local APIC IDs from an ACPI MADT ("APIC") table.
 // Handles Type 0 (Local APIC) and Type 9 (Local x2APIC) entries.
 pub fn parse_madt_apics(buf &u8, len u64, mut out &[max_cpus]u32, mut count &u64) bool {

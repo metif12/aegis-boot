@@ -1,4 +1,4 @@
-# P1: x86_64 SMP AP startup (2026-12-24)
+# P1: SMP AP startup (x86_64 2026-12-24, aarch64 2026-12-25)
 
 ## Discovery
 
@@ -29,4 +29,23 @@ relocations.
 `src/core/acpi_test.v` covers MADT parsing including disabled CPUs, x2APIC
 entries, truncation, and malformed entry lengths.
 
-Residual: aarch64 SMP AP startup via PSCI/MADT remains unimplemented.
+## AArch64 (PSCI CPU_ON + MADT GICC)
+
+`core.parse_madt_gicc` extracts enabled ARM GICC (MADT Type 11) entries, using
+`arm_mpidr` at offset 72 when the entry is ACPI 6.2+ length >= 80 and falling
+back to ACPI UID otherwise. `aegis_bsp_lapic_id` returns `MPIDR_EL1 & 0x0fffffff`
+(Aff3..Aff0), matching the Limine aarch64 `bsp_mpidr` field. Limine aarch64
+SMP responses and `limine_smp_info` have a different layout from x86_64 (40-byte
+info stride, `mpidr` at +8, `goto_address` at +24, response `cpus` at +32),
+selected by `$if aegis_arm64`.
+
+`aegis_smp_start_aps_a64` starts each AP with PSCI `CPU_ON` (HVC conduit first,
+then SMC fallback) using `src/efi/ap_trampoline_a64.S`: the AP enters at EL1
+with MMU off, installs the BSP's VMSAv8-64 translation tables and MAIR/TCR,
+enables the MMU, allocates its dedicated stack, then parks polling its physical
+`limine_smp_info.goto_address` until the kernel releases it with x0 pointing at
+the HHDM `limine_smp_info*`. No UEFI boot services are used after EBS.
+
+`tests/aarch64_kernel.S` requests the Limine SMP response, prints `cpus: N`,
+and has each AP print `A` after entering the kernel. `tools/qemu_aa64_kernel_test.sh`
+boots QEMU virt with `-smp 4` and asserts `AA64_HANDOFF_PASS` + `AA64_SMP_PASS`.

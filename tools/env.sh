@@ -3,7 +3,11 @@
 # Shared tool paths with local WSL defaults; every value can be overridden
 # so the same scripts run unmodified on Windows/WSL and Linux CI runners.
 AEGIS_ROOT=${AEGIS_ROOT:-$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)}
-AEGIS_V=${AEGIS_V:-$(command -v v || echo /mnt/c/Users/MR/v-0.5.2-release/v.exe)}
+if command -v wslpath > /dev/null 2>&1; then
+    AEGIS_V=${AEGIS_V:-/mnt/c/Users/MR/v-0.5.2-release/v.exe}
+else
+    AEGIS_V=${AEGIS_V:-$(command -v v || echo v)}
+fi
 AEGIS_TIMEOUT=${AEGIS_TIMEOUT:-$(command -v timeout || echo /usr/bin/timeout)}
 AEGIS_QEMU_X64=${AEGIS_QEMU_X64:-/usr/bin/qemu-system-x86_64}
 AEGIS_QEMU_AA64=${AEGIS_QEMU_AA64:-/mnt/c/Users/MR/scoop/apps/qemu/current/qemu-system-aarch64.exe}
