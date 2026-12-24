@@ -127,29 +127,20 @@ static void ascii_to_ucs2(const char *ascii, CHAR16 *out, uint64_t cap) {
     out[i] = 0;
 }
 
-/* Read a whole file from the ESP the loader was started from. */
-uint64_t aegis_boot_read_file(char *ascii_path, uint64_t *size) {
+/* Read a whole file from an ESP SFS instance; returns 0 if absent/on error. */
+static uint64_t aegis_read_optional(char *ascii_path, uint64_t *size) {
     if (g_bs == 0 || ascii_path == 0 || size == 0) {
         return 0;
     }
-    void *loaded = 0;
-    EFI_STATUS st = g_bs->HandleProtocol(g_image_handle, &aegis_guid_loaded_image, &loaded);
-    if (st != EFI_SUCCESS || loaded == 0) {
-        aegis_fail(0x11, st);
-    }
-    (void)((EFI_LOADED_IMAGE_PROTOCOL *)loaded)->DeviceHandle;
     CHAR16 name[256];
     ascii_to_ucs2(ascii_path, name, 256);
-
-    /* Enumerate every Simple File System instance; the ESP may be reached
-     * via a child handle rather than the loaded image's DeviceHandle. */
     uint64_t handle_count = 0;
     EFI_HANDLE *handles = 0;
-    st = ((EFI_LOCATE_HANDLE_BUFFER)g_bs->LocateHandleBuffer)(
+    EFI_STATUS st = ((EFI_LOCATE_HANDLE_BUFFER)g_bs->LocateHandleBuffer)(
         2 /* ByProtocol */, (EFI_GUID *)&aegis_guid_simple_file_system, 0,
         &handle_count, &handles);
     if (st != EFI_SUCCESS || handles == 0 || handle_count == 0) {
-        aegis_fail(0x12, st);
+        return 0;
     }
     EFI_FILE_PROTOCOL *file = 0;
     for (uint64_t h = 0; h < handle_count && file == 0; h++) {
@@ -169,26 +160,28 @@ uint64_t aegis_boot_read_file(char *ascii_path, uint64_t *size) {
         }
     }
     if (file == 0) {
-        aegis_fail(0x14, st);
+        return 0;
     }
-    /* Read to EOF: some firmware FAT drivers do not implement GetInfo
-     * (EFI_FILE_INFO_ID). A fixed ceiling bounds the allocation. */
+    /* Read to EOF: some firmware FAT drivers do not implement GetInfo. */
     const uint64_t max_file = 16u * 1024u * 1024u;
     void *buffer = 0;
     st = g_bs->AllocatePool(EfiLoaderData, max_file, &buffer);
     if (st != EFI_SUCCESS) {
-        aegis_fail(0x16, st);
+        file->Close(file);
+        return 0;
     }
     uint64_t total = 0;
     for (;;) {
         uint64_t want = max_file - total;
         if (want == 0) {
-            aegis_fail(0x17, total);
+            file->Close(file);
+            return 0;
         }
         uint64_t got = want;
         st = file->Read(file, &got, (uint8_t *)buffer + total);
         if (st != EFI_SUCCESS) {
-            aegis_fail(0x18, st);
+            file->Close(file);
+            return 0;
         }
         total += got;
         if (got == 0 || got < want) {
@@ -198,6 +191,36 @@ uint64_t aegis_boot_read_file(char *ascii_path, uint64_t *size) {
     file->Close(file);
     *size = total;
     return (uint64_t)(uintptr_t)buffer;
+}
+
+uint64_t aegis_boot_read_file(char *ascii_path, uint64_t *size) {
+    uint64_t addr = aegis_read_optional(ascii_path, size);
+    if (addr == 0) {
+        aegis_fail(0x10, 0);
+    }
+    return addr;
+}
+
+/* Chainload another UEFI PE/COFF image through firmware LoadImage/StartImage,
+ * so Secure Boot Authenticode verification is performed by the firmware. */
+uint64_t aegis_boot_chainload(char *ascii_path) {
+    if (g_bs == 0 || g_bs->LoadImage == 0 || g_bs->StartImage == 0) {
+        return EFI_UNSUPPORTED;
+    }
+    uint64_t size = 0;
+    uint64_t buf = aegis_read_optional(ascii_path, &size);
+    if (buf == 0 || size == 0) {
+        return EFI_NOT_FOUND;
+    }
+    EFI_HANDLE image = 0;
+    EFI_STATUS st = g_bs->LoadImage(0 /* BootPolicy = false */, g_image_handle, 0,
+                                    (void *)(uintptr_t)buf, size, &image);
+    if (st != EFI_SUCCESS) {
+        return (uint64_t)st;
+    }
+    uint64_t exit_size = 0;
+    void *exit_data = 0;
+    return (uint64_t)g_bs->StartImage(image, &exit_size, &exit_data);
 }
 
 /* --- x86_64 Limine GDT and handoff ----------------------------------------- */

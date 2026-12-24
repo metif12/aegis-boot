@@ -7,7 +7,7 @@ pub const manifest_size = u64(96)
 pub const manifest_version = u32(1)
 
 pub const manifest_flag_require_tpm = u32(1 << 0)
-pub const manifest_flag_require_secureboot = u32(1 << 1)
+pub const manifest_flag_allow_chainload = u32(1 << 1)
 
 pub struct Manifest {
 	pub     version      u32

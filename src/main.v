@@ -18,6 +18,7 @@ fn C.aegis_zero(dest u64, len u64)
 fn C.aegis_fail(code u64, value u64)
 fn C.aegis_bsp_lapic_id() u32
 fn C.aegis_vheap_init(base u64, size u64)
+fn C.aegis_boot_chainload(path &u8) u64
 fn C.aegis_secure_boot_active() int
 fn C.aegis_tpm_measure(pcr u32, data_addr u64, data_len u64, description &u8) u64
 
@@ -46,6 +47,29 @@ const manifest_path = [
 	u8(84),
 	u8(0),
 ]! // "\BOOT\AEGIS.MFT\0"
+const chain_path = [
+	u8(92),
+	u8(69),
+	u8(70),
+	u8(73),
+	u8(92),
+	u8(65),
+	u8(69),
+	u8(71),
+	u8(73),
+	u8(83),
+	u8(92),
+	u8(67),
+	u8(72),
+	u8(65),
+	u8(73),
+	u8(78),
+	u8(46),
+	u8(69),
+	u8(70),
+	u8(73),
+	u8(0),
+]! // "\EFI\AEGIS\CHAIN.EFI\0"
 const kernel_path = [
 	u8(92),
 	u8(108),
@@ -355,6 +379,19 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 			C.aegis_fail(0x42, 0)
 		}
 		puts(unsafe { &msg_auth[0] }, 11)
+	}
+
+	// Optional firmware-verified chainload for other OSes (BLS/chainload path).
+	// In authenticated mode it is permitted only by signed manifest policy;
+	// LoadImage/StartImage delegate Authenticode verification to the firmware.
+	if !authenticated || (manifest.flags & core.manifest_flag_allow_chainload) != 0 {
+		mut chain_st := C.aegis_boot_chainload(unsafe { &chain_path[0] })
+		if chain_st == 0 {
+			wait_forever()
+		}
+		if chain_st != 0x800000000000000e { // EFI_NOT_FOUND -> normal kernel path
+			C.aegis_fail(0x50, chain_st)
+		}
 	}
 
 	// 1. Load the kernel ELF from the ESP via UEFI Simple File System Protocol.

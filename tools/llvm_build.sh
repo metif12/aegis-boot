@@ -21,6 +21,11 @@ build_one() {
 build_one x64 x86_64-pc-windows-msvc x64 BOOTX64.EFI
 build_one aa64 aarch64-pc-windows-msvc arm64 BOOTAA64.EFI
 
+# Test-only chainload target (not shipped in production ESP images).
+clang -target x86_64-pc-windows-msvc $CFLAGS -c tests/chain_target.c -o build/chain_target_x64.o
+lld-link -flavor link /subsystem:efi_application /entry:EfiMain /opt:ref \
+    /machine:x64 /out:build/CHAIN.EFI build/chain_target_x64.o
+
 for out in BOOTX64.EFI BOOTAA64.EFI; do
     echo "=== $out ==="
     ls -l "build/$out"

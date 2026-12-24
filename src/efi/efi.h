@@ -22,7 +22,7 @@ typedef uint64_t EFI_LBA;
 #define EFI_UNSUPPORTED 0x8000000000000003ULL
 #define EFI_BAD_BUFFER_SIZE 0x8000000000000004ULL
 #define EFI_BUFFER_TOO_SMALL 0x8000000000000005ULL
-#define EFI_NOT_FOUND 0x8000000000000014ULL
+#define EFI_NOT_FOUND 0x800000000000000eULL
 #define EFI_ACCESS_DENIED 0x8000000000000015ULL
 #define EFI_SECURITY_VIOLATION 0x800000000000001aULL
 
@@ -167,6 +167,12 @@ typedef EFI_STATUS (*EFI_LOCATE_HANDLE_BUFFER)(uint32_t SearchType,
                                                uint64_t *NoHandles,
                                                EFI_HANDLE **Buffer);
 
+typedef EFI_STATUS (*EFI_IMAGE_LOAD)(BOOLEAN BootPolicy, EFI_HANDLE ParentImageHandle,
+                                     void *DevicePath, void *SourceBuffer,
+                                     uint64_t SourceSize, EFI_HANDLE *ImageHandle);
+typedef EFI_STATUS (*EFI_IMAGE_START)(EFI_HANDLE ImageHandle, uint64_t *ExitDataSize,
+                                      void **ExitData);
+
 typedef struct {
     EFI_TABLE_HEADER Hdr;
     void *RaiseTPL;
@@ -194,8 +200,8 @@ typedef struct {
     void *LocateHandle;
     void *LocateDevicePath;
     void *InstallConfigurationTable;
-    void *LoadImage;
-    void *StartImage;
+    EFI_IMAGE_LOAD LoadImage;
+    EFI_IMAGE_START StartImage;
     void *Exit;
     void *UnloadImage;
     EFI_STATUS (*ExitBootServices)(EFI_HANDLE ImageHandle, uint64_t MapKey);
@@ -256,6 +262,7 @@ void aegis_copy(uint64_t dest, uint64_t src, uint64_t len);
 void aegis_zero(uint64_t dest, uint64_t len);
 void aegis_fail(uint64_t code, uint64_t value);
 void aegis_vheap_init(uint64_t base, uint64_t size);
+uint64_t aegis_boot_chainload(char *ascii_path);
 int aegis_secure_boot_active(void);
 uint64_t aegis_tpm_measure(uint32_t pcr, uint64_t data_addr, uint64_t data_len,
                            const char *description);
