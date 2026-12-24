@@ -32,6 +32,16 @@
 Both images contain no Boehm GC, malloc, or hosted stdio symbols after
 `/opt:ref`; PE subsystem verified as EFI application.
 
+## Final P0 gate (`v run tools/build.v --test`, 2026-12-24)
+
+- V codegen: `-shared -no-builtin -no-closures -os vinix -target-libc-headers
+  -nofloat -gc none -manualfree` → `build/aegis.c`, with `src/core/bits.v`
+  compiled into the UEFI image as a second V module.
+- `v test src/core`: 1 passed, 1 total.
+- `build/BOOTX64.EFI`: `b39453beadacfddc2b912d3fd725cf529e1e3ca77460ab7465f930c0c850a453`
+- `build/BOOTAA64.EFI`: `66261b081a7c82ae349059774f763450e6157c20ed0f2ef1fd6298a79a7c6e2f`
+- `X64_BOOT_PASS`, `AA64_BOOT_PASS`, `aegis: P0 boot tests passed`.
+
 ## Bug caught by boot test
 
 The first aarch64/x86_64 boot printed only `A`: the C console shim wrote one

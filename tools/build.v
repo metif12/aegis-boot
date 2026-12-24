@@ -15,12 +15,12 @@ fn run(args []string) !string {
 fn wsl_path(windows_path string) string {
 	p := windows_path.replace('\\', '/')
 	if p.len > 1 && p[1] == `:` {
-		return '/mnt/' + p[0].ascii_lowercase().ascii() + p[2..]
+		return '/mnt/' + p[..1].to_lower() + p[2..]
 	}
 	return p
 }
 
-fn main() ! {
+fn build() ! {
 	root := os.dir(os.dir(os.abs_path(@FILE)))
 	os.chdir(root)!
 	os.mkdir_all('build')!
@@ -29,9 +29,20 @@ fn main() ! {
 
 	println('aegis: V codegen -> build/aegis.c')
 	codegen := run([
-		@VEXE, '-shared', '-no-builtin', '-no-closures', '-os', 'vinix',
-		'-target-libc-headers', '-nofloat', '-gc', 'none', '-manualfree',
-		'-o', 'build/aegis.c', 'src',
+		@VEXE,
+		'-shared',
+		'-no-builtin',
+		'-no-closures',
+		'-os',
+		'vinix',
+		'-target-libc-headers',
+		'-nofloat',
+		'-gc',
+		'none',
+		'-manualfree',
+		'-o',
+		'build/aegis.c',
+		'src',
 	])!
 	if codegen.trim_space().len > 0 {
 		print(codegen)
@@ -52,5 +63,12 @@ fn main() ! {
 			}
 		}
 		println('aegis: P0 boot tests passed')
+	}
+}
+
+fn main() {
+	build() or {
+		eprintln('aegis build failed: ${err.msg()}')
+		exit(1)
 	}
 }

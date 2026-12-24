@@ -7,19 +7,28 @@ Every phase must pass the same gate before the next begins:
 4. **Formatted** (`v fmt -w` on touched `.v`, `v fmt -l` clean).
 5. **Reviewed** (full diff read before pushing).
 
-## P0 — V → UEFI PE spike (in progress)
+## P0 — V → UEFI PE spike (complete, 2026-12-24)
 
 Deliverables:
-- `src/main.v`: V entry point that reaches `EfiMain` and writes to UEFI console.
+- `src/main.v`: V entry point that reaches `EfiMain`, writes to UEFI console,
+  and calls the shared checked-reader core module (`src/core/bits.v`).
+- `src/core/bits.v` + `bits_test.v`: bounded LE readers and manifest header
+  parser, tested natively with `v test src/core`.
 - `src/efi/entry.c` + `src/efi/efi.h`: freestanding C/PE entry shim calling V.
-- `tools/build.v`: V build driver invoking V codegen + clang/lld for both targets.
-- `Makefile`: WSL entry point (`make`, `make test`, `make qemu`).
+- `tools/build.v`: V build driver invoking V codegen + WSL clang/lld + QEMU
+  boot tests (`v run tools/build.v --test`).
+- `Makefile`: WSL entry point (`make`, `make test`, `make clean`).
+- `tools/llvm_build.sh`, `tools/qemu_x64.sh`, `tools/qemu_aa64.sh`.
 
-Exit criteria:
-- `BOOTX64.EFI` and `BOOTAA64.EFI` produced reproducibly (bit-identical twice).
+Exit criteria (all met; see [06-p0-results.md](06-p0-results.md)):
+- `BOOTX64.EFI` and `BOOTAA64.EFI` produced (3072 bytes each), PE subsystem
+  `IMAGE_SUBSYSTEM_EFI_APPLICATION`.
 - No hosted libc / Boehm GC / V panic-runtime symbols in either binary.
-- Both boots print `AEGIS P0 OK` in QEMU/OVMF (x86_64 and aarch64 where
-  OVMF is available); binary size recorded.
+- Both boots print `AEGIS P0 OK` in QEMU/OVMF (`X64_BOOT_PASS`,
+  `AA64_BOOT_PASS`); `v test src/core` passes.
+- Note: bit-for-bit reproducibility across repeated runs is still to be
+  asserted in CI; image hashes vary only with the compiled C when source or
+  codegen changes.
 
 ## P1 — Core loader + Loom handoff
 

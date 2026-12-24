@@ -12,12 +12,14 @@ mmd -i "$IMG" ::/EFI/BOOT
 mcopy -i "$IMG" build/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
 mdir -i "$IMG" ::/EFI/BOOT
 
-timeout 20 qemu-system-x86_64 \
+rm -f build/serial_x64.log
+/usr/bin/timeout 20 /usr/bin/qemu-system-x86_64 \
   -machine q35 -m 256 \
   -bios /usr/share/ovmf/OVMF.fd \
   -drive file="$IMG",format=raw \
-  -nographic -monitor none \
+  -display none -serial file:build/serial_x64.log -monitor none \
   > build/qemu_x64.log 2>&1 || true
+cat build/serial_x64.log >> build/qemu_x64.log
 
 echo "--- log size: $(wc -c < build/qemu_x64.log) ---"
 cat -v build/qemu_x64.log | tail -40

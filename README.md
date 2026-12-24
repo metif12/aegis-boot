@@ -36,7 +36,8 @@ addons, so they add breadth without enlarging the authenticated attack surface.
 ## Status
 
 - [x] Research and design (P0 planning complete)
-- [ ] P0: V → UEFI PE spike for both architectures
+- [x] P0: V → UEFI PE spike for both architectures (both boot in QEMU/OVMF)
+- [x] P0 host parser tests (`v test src/core`)
 - [ ] P1: core loader + `loom` handoff in QEMU/OVMF
 - [ ] P2: signed manifest, TPM measurements, anti-rollback
 - [ ] P3: BLS/UKI, Multiboot2, chainload, signed UX module

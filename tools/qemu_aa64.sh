@@ -13,7 +13,7 @@ mcopy -i "$IMG" build/BOOTAA64.EFI ::/EFI/BOOT/BOOTAA64.EFI
 
 QEMU=/mnt/c/Users/MR/scoop/apps/qemu/current/qemu-system-aarch64.exe
 BIOS=/mnt/c/Users/MR/scoop/apps/qemu/current/share/edk2-aarch64-code.fd
-timeout 25 "$QEMU" \
+/usr/bin/timeout 25 "$QEMU" \
   -machine virt -m 256 -cpu cortex-a57 \
   -bios "$(wslpath -w "$BIOS")" \
   -drive "file=$(wslpath -w "$(realpath "$IMG")")",format=raw \
