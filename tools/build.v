@@ -33,8 +33,8 @@ fn build() ! {
 	}
 	os.write_file('src/enrolled_hash.v', os.read_file(enroll_src) or { return err })!
 
-	println('aegis: V codegen -> build/aegis.c')
-	mut codegen_args := [
+	println('aegis: V codegen -> build/aegis_x64.c + build/aegis_aa64.c')
+	mut base_args := [
 		@VEXE,
 		'-shared',
 		'-no-builtin',
@@ -49,16 +49,18 @@ fn build() ! {
 		'-manualfree',
 	]
 	if '--verified-local' in os.args {
-		codegen_args << ['-d', 'aegis_verified_local']
+		base_args << ['-d', 'aegis_verified_local']
 	}
-	codegen_args << [
-		'-o',
-		'build/aegis.c',
-		'src',
-	]
-	codegen := run(codegen_args)!
-	if codegen.trim_space().len > 0 {
-		print(codegen)
+	for target in ['x64', 'aa64'] {
+		mut args := base_args.clone()
+		if target == 'aa64' {
+			args << ['-d', 'aegis_arm64']
+		}
+		args << ['-o', 'build/aegis_${target}.c', 'src']
+		codegen := run(args)!
+		if codegen.trim_space().len > 0 {
+			print(codegen)
+		}
 	}
 
 	println('aegis: LLVM UEFI link (x86_64 + aarch64)')

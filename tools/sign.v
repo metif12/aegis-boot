@@ -2,7 +2,7 @@
 // Build the canonical authenticated boot manifest and the enrolled digest
 // source file to be embedded into the signed Aegis PE.
 // Requires WSL's sha256sum (the UEFI build already requires WSL).
-// Usage: v run tools/sign.v --kernel <elf> --out <dir> [--version N] [--flags N]
+// Usage: v run tools/sign.v --kernel <elf> --out <dir> [--version N] [--flags N] [--cmdline TEXT]
 module main
 
 import os
@@ -55,6 +55,7 @@ fn main() {
 	mut out_dir := 'build'
 	mut boot_version := u64(1)
 	mut flags := u32(0)
+	mut cmdline := ''
 	for i := 0; i < os.args.len; i++ {
 		a := os.args[i]
 		if a == '--kernel' && i + 1 < os.args.len {
@@ -65,7 +66,12 @@ fn main() {
 			boot_version = strconv.parse_uint(os.args[i + 1], 10, 64) or { panic('bad --version') }
 		} else if a == '--flags' && i + 1 < os.args.len {
 			flags = u32(strconv.parse_uint(os.args[i + 1], 10, 32) or { panic('bad --flags') })
+		} else if a == '--cmdline' && i + 1 < os.args.len {
+			cmdline = os.args[i + 1]
 		}
+	}
+	if cmdline.len > 4095 {
+		panic('cmdline exceeds 4095 bytes')
 	}
 	kernel_size := os.file_size(kernel_path)
 	if kernel_size == 0 {
@@ -93,7 +99,9 @@ fn main() {
 		m[48 + i] = kd[i]
 	}
 	le64(mut m, 80, boot_version)
-	le32(mut m, 88, 0) // cmdline_len
+	le32(mut m, 88, u32(cmdline.len + 1)) // cmdline_len includes NUL terminator
+	m << cmdline.bytes()
+	m << u8(0)
 
 	os.mkdir_all(out_dir)!
 	mft_path := os.join_path(out_dir, 'aegis.mft')

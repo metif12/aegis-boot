@@ -11,7 +11,7 @@ CFLAGS="-std=c11 -O2 -ffreestanding -fno-builtin -fno-stack-protector -nostdlibi
 
 build_one() {
     local arch="$1" triple="$2" machine="$3" out="$4"
-    clang -target "$triple" $CFLAGS -c build/aegis.c -o "build/aegis_${arch}.o"
+    clang -target "$triple" $CFLAGS -c "build/aegis_${arch}.c" -o "build/aegis_${arch}.o"
     clang -target "$triple" $CFLAGS -c src/efi/entry.c -o "build/entry_${arch}.o"
     lld-link -flavor link /subsystem:efi_application /entry:EfiMain /opt:ref \
         "/machine:${machine}" "/out:build/${out}" \
@@ -25,6 +25,16 @@ build_one aa64 aarch64-pc-windows-msvc arm64 BOOTAA64.EFI
 clang -target x86_64-pc-windows-msvc $CFLAGS -c tests/chain_target.c -o build/chain_target_x64.o
 lld-link -flavor link /subsystem:efi_application /entry:EfiMain /opt:ref \
     /machine:x64 /out:build/CHAIN.EFI build/chain_target_x64.o
+
+# Minimal AArch64 Limine fixture kernel for handoff validation.
+clang -target aarch64-none-elf -ffreestanding -nostdlib -c tests/aarch64_kernel.S \
+    -o build/a64_kernel.o
+ld.lld -T tests/aarch64_kernel.ld -o build/a64_kernel.elf build/a64_kernel.o
+
+# x86_64 Limine rev 6 response probe kernel.
+clang -target x86_64-none-elf -ffreestanding -nostdlib -c tests/limine_rev6_probe.S \
+    -o build/limine_probe.o
+ld.lld -T tests/limine_probe.ld -o build/limine_probe.elf build/limine_probe.o
 
 for out in BOOTX64.EFI BOOTAA64.EFI; do
     echo "=== $out ==="

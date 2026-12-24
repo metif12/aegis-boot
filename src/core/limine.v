@@ -30,6 +30,14 @@ pub const req_performance = u8(12)
 pub const req_entropy = u8(13)
 pub const req_date_at_boot = u8(14)
 pub const req_keep_iommu = u8(15)
+pub const req_framebuffer = u8(16)
+pub const req_entry_point = u8(17)
+pub const req_module = u8(18)
+pub const req_rsdp = u8(19)
+pub const req_smbios = u8(20)
+pub const req_efi_memmap = u8(21)
+pub const req_paging_mode = u8(22)
+pub const req_dtb = u8(23)
 
 pub const max_discovered = 64
 
@@ -80,6 +88,30 @@ pub fn request_kind(id2 u64, id3 u64) u8 {
 	}
 	if id2 == 0x8ebaabe51f490179 && id3 == 0x2aa86a59ffb4ab0f {
 		return req_keep_iommu
+	}
+	if id2 == 0x9d5827dcd881dd75 && id3 == 0xa3148604f6fab11b {
+		return req_framebuffer
+	}
+	if id2 == 0x13d86c035a1cd3e1 && id3 == 0x2b0caa89d8f3026a {
+		return req_entry_point
+	}
+	if id2 == 0x3e7e279702be32af && id3 == 0xca1c4f3bd1280cee {
+		return req_module
+	}
+	if id2 == 0xc5e77b6b397e7b43 && id3 == 0x27637845accdcf3c {
+		return req_rsdp
+	}
+	if id2 == 0x9e9046f11e095391 && id3 == 0xaa4a520fefbde5ee {
+		return req_smbios
+	}
+	if id2 == 0x7df62a431d6872d5 && id3 == 0xa4fcdfb3e57306c8 {
+		return req_efi_memmap
+	}
+	if id2 == 0x95c1a0edab0944cb && id3 == 0xa4e5cb3842f7488a {
+		return req_paging_mode
+	}
+	if id2 == 0xb40ddb48fb54bac7 && id3 == 0x545081493f81ffb7 {
+		return req_dtb
 	}
 	return 0
 }

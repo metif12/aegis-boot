@@ -254,8 +254,14 @@ uint64_t aegis_gdt_descriptor(void) {
  * clear segment bases, and jump to the kernel entry at 64-bit CS:entry.
  * Must be invoked via its HHDM virtual address, as UEFI boot services are
  * already gone and only kernel page tables are active. */
-void aegis_handoff_x86_64(uint64_t entry, uint64_t cr3, uint64_t gdt_desc) {
+/* Single-pointer argument keeps register pressure low enough to zero every
+ * GPR before handing control to the kernel (Limine machine state). */
+void aegis_handoff_x86_64(const aegis_handoff_args *args) {
     __asm__ volatile(
+        "movq (%0), %%r8\n\t"
+        "movq 8(%0), %%r9\n\t"
+        "movq 16(%0), %%r10\n\t"
+        "movq 24(%0), %%r11\n\t"
         "cli\n\t"
         /* Ensure LME, NXE, WP and PAE are enabled before using NX PTEs. */
         "movl $0xc0000080, %%ecx\n\t"
@@ -268,8 +274,8 @@ void aegis_handoff_x86_64(uint64_t entry, uint64_t cr3, uint64_t gdt_desc) {
         "movq %%cr4, %%rax\n\t"
         "orq $0x20, %%rax\n\t"
         "movq %%rax, %%cr4\n\t"
-        "movq %1, %%cr3\n\t"
-        "lgdt (%2)\n\t"
+        "movq %%r9, %%cr3\n\t"
+        "lgdt (%%r10)\n\t"
         "movl $0x30, %%eax\n\t"
         "movw %%ax, %%ds\n\t"
         "movw %%ax, %%es\n\t"
@@ -277,19 +283,38 @@ void aegis_handoff_x86_64(uint64_t entry, uint64_t cr3, uint64_t gdt_desc) {
         "movw %%ax, %%fs\n\t"
         "movw %%ax, %%gs\n\t"
         "xorl %%eax, %%eax\n\t"
-        "xorl %%edx, %%edx\n\t"
         "movl $0xc0000100, %%ecx\n\t" /* FS.base = 0 */
         "wrmsr\n\t"
         "movl $0xc0000101, %%ecx\n\t" /* GS.base = 0 */
         "wrmsr\n\t"
+        /* Switch to the dedicated Limine stack, push an invalid return
+         * address of 0 and a far-return CS selector. */
+        "movq %%r11, %%rsp\n\t"
+        "pushq $0x28\n\t"
+        "pushq %%r8\n\t"
+        /* Limine requires all GPRs to be zero on entry. */
+        "xorl %%eax, %%eax\n\t"
+        "xorl %%ebx, %%ebx\n\t"
+        "xorl %%ecx, %%ecx\n\t"
+        "xorl %%edx, %%edx\n\t"
+        "xorl %%esi, %%esi\n\t"
+        "xorl %%edi, %%edi\n\t"
+        "xorq %%r8, %%r8\n\t"
+        "xorq %%r9, %%r9\n\t"
+        "xorq %%r10, %%r10\n\t"
+        "xorq %%r11, %%r11\n\t"
+        "xorq %%r12, %%r12\n\t"
+        "xorq %%r13, %%r13\n\t"
+        "xorq %%r14, %%r14\n\t"
+        "xorq %%r15, %%r15\n\t"
+        "xorq %%rbp, %%rbp\n\t"
         "pushq $0x2\n\t"
         "popfq\n\t"
-        "pushq $0x28\n\t"
-        "pushq %0\n\t"
         "lretq\n\t"
         :
-        : "r"(entry), "r"(cr3), "r"(gdt_desc)
-        : "rax", "rcx", "rdx", "memory"
+        : "D"(args)
+        : "rax", "rcx", "rdx", "rsi", "rbp",
+          "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "memory"
     );
     for (;;) {
     }
@@ -297,12 +322,13 @@ void aegis_handoff_x86_64(uint64_t entry, uint64_t cr3, uint64_t gdt_desc) {
 
 /* Enter the handoff trampoline via its HHDM virtual address so instruction
  * fetch remains valid after CR3 is switched to the kernel page tables. */
-void aegis_enter_kernel_hhdm(uint64_t entry, uint64_t cr3, uint64_t hhdm) {
+void aegis_enter_kernel_hhdm(uint64_t entry, uint64_t cr3, uint64_t hhdm,
+                             uint64_t stack_top) {
     (void)hhdm;
-    uint64_t gdt_desc = aegis_gdt_descriptor();
-    void (*trampoline)(uint64_t, uint64_t, uint64_t) =
-        (void (*)(uint64_t, uint64_t, uint64_t))((uintptr_t)&aegis_handoff_x86_64);
-    trampoline(entry, cr3, gdt_desc);
+    aegis_handoff_args args = { entry, cr3, aegis_gdt_descriptor(), stack_top };
+    void (*trampoline)(const aegis_handoff_args *) =
+        (void (*)(const aegis_handoff_args *))((uintptr_t)&aegis_handoff_x86_64);
+    trampoline(&args);
 }
 
 void aegis_quiesce_interrupts(void) {
@@ -313,14 +339,62 @@ void aegis_quiesce_interrupts(void) {
 
 #else /* aarch64: handoff implementation pending */
 
-void aegis_enter_kernel_hhdm(uint64_t entry, uint64_t cr3, uint64_t hhdm) {
+void aegis_enter_kernel_hhdm(uint64_t entry, uint64_t cr3, uint64_t hhdm,
+                             uint64_t stack_top) {
     (void)entry;
     (void)cr3;
     (void)hhdm;
+    (void)stack_top;
     aegis_fail(0x50, 0);
 }
 
 void aegis_quiesce_interrupts(void) {
+}
+
+/* Enter an AArch64 kernel at EL1 with VMSAv8-64 4 KiB translation tables,
+ * 48-bit VA, Normal WB (Attr0) and Device-nGnRnE (Attr1), FP/SIMD disabled
+ * and interrupts masked (Limine base rev 2 handoff state). */
+void aegis_enter_kernel_a64(uint64_t entry, uint64_t root, uint64_t stack_top) {
+    uint64_t mair = 0x00ffULL;
+    uint64_t tcr = (16ULL) | (16ULL << 16) | (1ULL << 12) | (1ULL << 10) |
+                   (1ULL << 28) | (1ULL << 26) | (2ULL << 32);
+    uint64_t sctlr_bits = (1ULL << 0) | (1ULL << 2) | (1ULL << 12);
+    __asm__ volatile(
+        "msr mair_el1, %0\n\t"
+        "msr tcr_el1, %1\n\t"
+        "msr ttbr0_el1, %2\n\t"
+        "msr ttbr1_el1, %2\n\t"
+        "mov x3, #0\n\t"
+        "msr cpacr_el1, x3\n\t"
+        "msr daifset, #0xf\n\t"
+        "dsb ishst\n\t"
+        "tlbi vmalle1is\n\t"
+        "dsb ish\n\t"
+        "isb\n\t"
+        "mrs x3, sctlr_el1\n\t"
+        "orr x3, x3, %3\n\t"
+        "msr sctlr_el1, x3\n\t"
+        "isb\n\t"
+        "mov sp, %4\n\t"
+        /* Store the kernel entry on the stack so every GPR can be zeroed. */
+        "sub sp, sp, #8\n\t"
+        "str %5, [sp]\n\t"
+        "mov x0, #0\n\t"  "mov x1, #0\n\t"  "mov x2, #0\n\t"  "mov x3, #0\n\t"
+        "mov x4, #0\n\t"  "mov x5, #0\n\t"  "mov x6, #0\n\t"  "mov x7, #0\n\t"
+        "mov x8, #0\n\t"  "mov x9, #0\n\t"  "mov x10, #0\n\t" "mov x11, #0\n\t"
+        "mov x12, #0\n\t" "mov x13, #0\n\t" "mov x14, #0\n\t" "mov x15, #0\n\t"
+        "mov x17, #0\n\t" "mov x18, #0\n\t" "mov x19, #0\n\t" "mov x20, #0\n\t"
+        "mov x21, #0\n\t" "mov x22, #0\n\t" "mov x23, #0\n\t" "mov x24, #0\n\t"
+        "mov x25, #0\n\t" "mov x26, #0\n\t" "mov x27, #0\n\t" "mov x28, #0\n\t"
+        "mov x29, #0\n\t" "mov x30, #0\n\t"
+        "ldr x16, [sp], #8\n\t"
+        "br x16\n\t"
+        :
+        : "r"(mair), "r"(tcr), "r"(root), "r"(sctlr_bits), "r"(stack_top), "r"(entry)
+        : "x3", "x16", "memory"
+    );
+    for (;;) {
+    }
 }
 
 #endif
@@ -395,6 +469,60 @@ uint64_t aegis_tpm_measure(uint32_t pcr, uint64_t data_addr, uint64_t data_len,
     return (uint64_t)tcg->HashLogExtendEvent(tcg, 0, data_addr, data_len, event_buf);
 }
 
+/* Locate a table in the EFI System Table's configuration table array. */
+uint64_t aegis_find_config_table(const EFI_GUID *guid) {
+    if (g_system_table == 0 || g_system_table->ConfigurationTable == 0 || guid == 0) {
+        return 0;
+    }
+    typedef struct {
+        EFI_GUID VendorGuid;
+        void *VendorTable;
+    } EFI_CONFIGURATION_TABLE;
+    const EFI_CONFIGURATION_TABLE *tables =
+        (const EFI_CONFIGURATION_TABLE *)g_system_table->ConfigurationTable;
+    for (uint64_t i = 0; i < g_system_table->NumberOfTableEntries; i++) {
+        const EFI_GUID *g = &tables[i].VendorGuid;
+        if (g->Data1 == guid->Data1 && g->Data2 == guid->Data2 &&
+            g->Data3 == guid->Data3 &&
+            memcmp(g->Data4, guid->Data4, 8) == 0) {
+            return (uint64_t)(uintptr_t)tables[i].VendorTable;
+        }
+    }
+    return 0;
+}
+
+/* Read the firmware RTC through GetTime and convert to UNIX seconds.
+ * Returns 0 if the firmware clock is unavailable or invalid. */
+int64_t aegis_boot_unix_time(void) {
+    if (g_system_table == 0 || g_system_table->RuntimeServices == 0 ||
+        g_system_table->RuntimeServices->GetTime == 0) {
+        return 0;
+    }
+    EFI_TIME t;
+    memset(&t, 0, sizeof(t));
+    if (g_system_table->RuntimeServices->GetTime(&t, 0) != EFI_SUCCESS ||
+        t.Year < 1970 || t.Month < 1 || t.Month > 12 || t.Day < 1 || t.Day > 31) {
+        return 0;
+    }
+    static const uint16_t mdays[12] = { 31, 28, 31, 30, 31, 30,
+                                        31, 31, 30, 31, 30, 31 };
+    int64_t days = 0;
+    for (int y = 1970; y < (int)t.Year; y++) {
+        days += ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0) ? 366 : 365;
+    }
+    for (int m = 1; m < (int)t.Month; m++) {
+        days += mdays[m - 1];
+        if (m == 2 && ((t.Year % 4 == 0 && t.Year % 100 != 0) || t.Year % 400 == 0)) {
+            days++;
+        }
+    }
+    days += (int64_t)t.Day - 1;
+    int64_t secs = days * 86400 + (int64_t)t.Hour * 3600 +
+                   (int64_t)t.Minute * 60 + (int64_t)t.Second;
+    secs -= (int64_t)t.TimeZone * 60; // EFI TimeZone is minutes east of UTC
+    return secs > 0 ? secs : 0;
+}
+
 /* Checked physical memory access helpers for V (UEFI identity mapping). */
 uint64_t aegis_read64(uint64_t addr) {
     return *(const volatile uint64_t *)(uintptr_t)addr;
@@ -433,6 +561,26 @@ void aegis_fail(uint64_t code, uint64_t value) {
         msg[j] = 0;
         g_con_out->OutputString(g_con_out, msg);
     }
+#if defined(__aarch64__)
+    /* Direct PL011 write so fail codes remain visible after ExitBootServices
+     * even if the firmware console is torn down. */
+    volatile uint32_t *uart = (volatile uint32_t *)(uintptr_t)0x09000000ULL;
+    const char *prefix2 = "AEGIS FAIL ";
+    const char *hex2 = "0123456789abcdef";
+    for (uint64_t i = 0; prefix2[i] != 0; i++) {
+        *uart = (uint32_t)(unsigned char)prefix2[i];
+    }
+    for (int shift = 60; shift >= 0; shift -= 4) {
+        *uart = (uint32_t)(unsigned char)hex2[(code >> shift) & 0xf];
+    }
+    *uart = ' ';
+    for (int shift = 60; shift >= 0; shift -= 4) {
+        *uart = (uint32_t)(unsigned char)hex2[(value >> shift) & 0xf];
+    }
+    *uart = '\r';
+    *uart = '\n';
+    __asm__ volatile("dsb sy" ::: "memory");
+#endif
 #if defined(__x86_64__)
     __asm__ volatile("cli");
     for (;;) {

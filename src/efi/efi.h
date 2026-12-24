@@ -50,14 +50,29 @@ typedef struct {
     uint32_t Reserved;
 } EFI_TABLE_HEADER;
 
+typedef struct {
+    uint16_t Year;
+    uint8_t Month;
+    uint8_t Day;
+    uint8_t Hour;
+    uint8_t Minute;
+    uint8_t Second;
+    uint8_t Pad1;
+    uint32_t Nanosecond;
+    int16_t TimeZone;
+    uint8_t Daylight;
+    uint8_t Pad2;
+} EFI_TIME;
+
 /* Prefix of EFI_RUNTIME_SERVICES through GetVariable (EDK2 UefiSpec.h). */
+typedef EFI_STATUS (*EFI_GET_TIME)(EFI_TIME *Time, void *Capabilities);
 typedef EFI_STATUS (*EFI_GET_VARIABLE)(CHAR16 *VariableName, EFI_GUID *VendorGuid,
                                        uint32_t *Attributes, uint64_t *DataSize,
                                        void *Data);
 
 typedef struct {
     EFI_TABLE_HEADER Hdr;
-    void *GetTime;
+    EFI_GET_TIME GetTime;
     void *SetTime;
     void *GetWakeupTime;
     void *SetWakeupTime;
@@ -252,9 +267,17 @@ uint64_t aegis_boot_get_memmap(uint64_t *size, void *map, uint64_t *map_key,
 uint64_t aegis_boot_exit(uint64_t map_key);
 uint64_t aegis_boot_read_file(char *ascii_path, uint64_t *size);
 uint32_t aegis_bsp_lapic_id(void);
-void aegis_handoff_x86_64(uint64_t entry, uint64_t cr3, uint64_t gdt_desc);
+typedef struct {
+    uint64_t entry;
+    uint64_t cr3;
+    uint64_t gdt_desc;
+    uint64_t stack_top;
+} aegis_handoff_args;
+void aegis_handoff_x86_64(const aegis_handoff_args *args);
 uint64_t aegis_gdt_descriptor(void);
-void aegis_enter_kernel_hhdm(uint64_t entry, uint64_t cr3, uint64_t hhdm);
+void aegis_enter_kernel_hhdm(uint64_t entry, uint64_t cr3, uint64_t hhdm,
+                             uint64_t stack_top);
+void aegis_enter_kernel_a64(uint64_t entry, uint64_t root, uint64_t stack_top);
 void aegis_quiesce_interrupts(void);
 uint64_t aegis_read64(uint64_t addr);
 void aegis_write64(uint64_t addr, uint64_t value);
@@ -266,5 +289,7 @@ uint64_t aegis_boot_chainload(char *ascii_path);
 int aegis_secure_boot_active(void);
 uint64_t aegis_tpm_measure(uint32_t pcr, uint64_t data_addr, uint64_t data_len,
                            const char *description);
+uint64_t aegis_find_config_table(const EFI_GUID *guid);
+int64_t aegis_boot_unix_time(void);
 
 #endif

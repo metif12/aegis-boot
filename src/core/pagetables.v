@@ -40,3 +40,27 @@ pub fn entry_4k(phys u64, writable bool, executable bool) u64 {
 pub fn entry_2m(phys u64, writable bool) u64 {
 	return (phys & ~u64(0x1fffff)) | page_present | page_rw | page_ps
 }
+
+// AArch64, 4 KiB granule, 48-bit VA (VMSAv8-64).
+pub const a64_valid = u64(1)
+pub const a64_table = u64(1 << 1)
+pub const a64_sh_inner = u64(3 << 8)
+pub const a64_af = u64(1 << 10)
+pub const a64_pxn = u64(1 << 53)
+pub const a64_uxn = u64(1 << 54)
+
+pub fn a64_table_entry(phys u64) u64 {
+	return (phys & ~u64(0xfff)) | a64_valid | a64_table | a64_sh_inner | a64_af
+}
+
+pub fn a64_block_2m(phys u64, attr_index u64) u64 {
+	return (phys & ~u64(0x1fffff)) | a64_valid | a64_sh_inner | a64_af | (attr_index << 2)
+}
+
+pub fn a64_page_4k(phys u64, attr_index u64, executable bool) u64 {
+	mut e := (phys & ~u64(0xfff)) | a64_valid | a64_sh_inner | a64_af | (attr_index << 2)
+	if !executable {
+		e |= a64_pxn | a64_uxn
+	}
+	return e
+}

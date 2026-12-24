@@ -36,3 +36,39 @@ fn test_manifest_parse_and_digest() {
 	buf[16] = 64 // wrong total_len
 	assert !parse_manifest(unsafe { &buf[0] }, manifest_size, mut &m)
 }
+
+fn test_manifest_cmdline_is_authenticated() {
+	mut buf := []u8{len: int(manifest_size) + 7}
+	buf[0] = `A`
+	buf[1] = `E`
+	buf[2] = `G`
+	buf[3] = `A`
+	buf[4] = `M`
+	buf[5] = `F`
+	buf[6] = `T`
+	buf[7] = `1`
+	buf[8] = 1
+	buf[16] = 96
+	buf[32] = 1
+	buf[40] = 0x34
+	buf[48] = 0xaa
+	buf[80] = 9
+	buf[88] = 7
+	for i := 0; i < 7; i++ {
+		buf[96 + i] = `a` + u8(i)
+	}
+	mut m := Manifest{}
+	assert parse_manifest(unsafe { &buf[0] }, u64(buf.len), mut &m)
+	assert m.cmdline_len == 7
+	mut expected := [32]u8{}
+	assert sha256_sum(unsafe { &buf[0] }, u64(buf.len), &expected)
+	assert sha256_eq(&m.digest, &expected)
+	// Tampering with a single command line byte invalidates the digest.
+	buf[98] = `Z`
+	mut tampered := Manifest{}
+	assert parse_manifest(unsafe { &buf[0] }, u64(buf.len), mut &tampered)
+	assert !sha256_eq(&m.digest, &tampered.digest)
+	// Truncated or extended command line is rejected outright.
+	assert !parse_manifest(unsafe { &buf[0] }, u64(buf.len) - 1, mut &tampered)
+	assert !parse_manifest(unsafe { &buf[0] }, u64(buf.len) + 1, mut &tampered)
+}

@@ -9,7 +9,8 @@ fn C.aegis_boot_alloc_pool(bytes u64) u64
 fn C.aegis_boot_get_memmap(size &u64, map voidptr, map_key &u64, desc_size &u64, desc_version &u32) u64
 fn C.aegis_boot_exit(map_key u64) u64
 fn C.aegis_boot_read_file(path &u8, size &u64) u64
-fn C.aegis_enter_kernel_hhdm(entry u64, cr3 u64, hhdm u64)
+fn C.aegis_enter_kernel_hhdm(entry u64, cr3 u64, hhdm u64, stack_top u64)
+fn C.aegis_enter_kernel_a64(entry u64, root u64, stack_top u64)
 fn C.aegis_quiesce_interrupts()
 fn C.aegis_read64(addr u64) u64
 fn C.aegis_write64(addr u64, value u64)
@@ -21,6 +22,8 @@ fn C.aegis_vheap_init(base u64, size u64)
 fn C.aegis_boot_chainload(path &u8) u64
 fn C.aegis_secure_boot_active() int
 fn C.aegis_tpm_measure(pcr u32, data_addr u64, data_len u64, description &u8) u64
+fn C.aegis_find_config_table(guid &u8) u64
+fn C.aegis_boot_unix_time() i64
 
 const hhdm_offset = u64(0xffff800000000000)
 const page_size = u64(4096)
@@ -28,6 +31,7 @@ const max_pt_pages = 128
 const max_entries = 512
 const max_segs = 16
 const max_kernel_pages = 16384
+const max_mmio = 32
 
 const manifest_path = [
 	u8(92),
@@ -81,6 +85,64 @@ const kernel_path = [
 	u8(108),
 	u8(102),
 	u8(0),
+]!
+
+const msg_empty_cmdline = [u8(0)]!
+
+// EFI configuration table GUIDs (mixed-endian encoded as 16 raw bytes).
+const guid_acpi2 = [
+	u8(0x71),
+	u8(0xe8),
+	u8(0x68),
+	u8(0x88),
+	u8(0xf1),
+	u8(0xe4),
+	u8(0xd3),
+	u8(0x11),
+	u8(0xbc),
+	u8(0x22),
+	u8(0x00),
+	u8(0x80),
+	u8(0xc7),
+	u8(0x3c),
+	u8(0x88),
+	u8(0x81),
+]!
+const guid_smbios3 = [
+	u8(0x44),
+	u8(0x15),
+	u8(0xfd),
+	u8(0xf2),
+	u8(0x94),
+	u8(0x97),
+	u8(0x2c),
+	u8(0x4c),
+	u8(0x99),
+	u8(0x2e),
+	u8(0xe5),
+	u8(0xcd),
+	u8(0xbe),
+	u8(0xf6),
+	u8(0xeb),
+	u8(0xbc),
+]!
+const guid_smbios2 = [
+	u8(0x31),
+	u8(0x2d),
+	u8(0x9d),
+	u8(0xeb),
+	u8(0x88),
+	u8(0x2d),
+	u8(0xd3),
+	u8(0x11),
+	u8(0x9a),
+	u8(0x16),
+	u8(0x00),
+	u8(0x90),
+	u8(0x27),
+	u8(0x3f),
+	u8(0xc1),
+	u8(0x4d),
 ]!
 
 const msg_start = [
@@ -290,6 +352,49 @@ fn map_2m(pml4 u64, vaddr u64, phys u64) {
 	C.aegis_write64(pd + core.pd_index(vaddr) * 8, core.entry_2m(phys, true))
 }
 
+fn a64_map_2m(root u64, vaddr u64, phys u64, attr_index u64) {
+	p0_slot := root + core.pml4_index(vaddr) * 8
+	mut p1 := C.aegis_read64(p0_slot)
+	if (p1 & core.a64_valid) == 0 {
+		p1 = pt_alloc()
+		C.aegis_write64(p0_slot, core.a64_table_entry(p1))
+	}
+	p1 &= ~u64(0xfff)
+	p1_slot := p1 + core.pdpt_index(vaddr) * 8
+	mut p2 := C.aegis_read64(p1_slot)
+	if (p2 & core.a64_valid) == 0 {
+		p2 = pt_alloc()
+		C.aegis_write64(p1_slot, core.a64_table_entry(p2))
+	}
+	p2 &= ~u64(0xfff)
+	C.aegis_write64(p2 + core.pd_index(vaddr) * 8, core.a64_block_2m(phys, attr_index))
+}
+
+fn a64_map_4k(root u64, vaddr u64, phys u64, executable bool) {
+	p0_slot := root + core.pml4_index(vaddr) * 8
+	mut p1 := C.aegis_read64(p0_slot)
+	if (p1 & core.a64_valid) == 0 {
+		p1 = pt_alloc()
+		C.aegis_write64(p0_slot, core.a64_table_entry(p1))
+	}
+	p1 &= ~u64(0xfff)
+	p1_slot := p1 + core.pdpt_index(vaddr) * 8
+	mut p2 := C.aegis_read64(p1_slot)
+	if (p2 & core.a64_valid) == 0 {
+		p2 = pt_alloc()
+		C.aegis_write64(p1_slot, core.a64_table_entry(p2))
+	}
+	p2 &= ~u64(0xfff)
+	p2_slot := p2 + core.pd_index(vaddr) * 8
+	mut p3 := C.aegis_read64(p2_slot)
+	if (p3 & core.a64_valid) == 0 {
+		p3 = pt_alloc()
+		C.aegis_write64(p2_slot, core.a64_table_entry(p3))
+	}
+	p3 &= ~u64(0xfff)
+	C.aegis_write64(p3 + core.pt_index(vaddr) * 8, core.a64_page_4k(phys, 0, executable))
+}
+
 fn file_offset_to_phys(buf &u8, len u64, info &core.Elf64Info, kbase u64, min_vaddr u64, off u64) u64 {
 	for i := u16(0); i < info.phnum; i++ {
 		mut ph := core.Elf64Phdr{}
@@ -334,6 +439,19 @@ fn emit_mem_entry(mut entries &[max_entries]MemEntry, mut count &u64, base u64, 
 	}
 }
 
+fn is_mmio_range(base u64, size u64, mut bases &[max_mmio]u64, mut sizes &[max_mmio]u64, count u64) bool {
+	for i := u64(0); i < count; i++ {
+		unsafe {
+			b := bases[i]
+			e := b + sizes[i]
+			if base < e && base + size > b {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 fn sort_mem_entries(mut entries &[max_entries]MemEntry, count u64) {
 	for i := u64(1); i < count; i++ {
 		unsafe {
@@ -364,6 +482,7 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 	// kernel SHA-256 before loading any code.
 	authenticated := !core.manifest_is_zero_hash(&enrolled_sha256)
 	mut manifest := core.Manifest{}
+	mut cmdline_addr := u64(&msg_empty_cmdline[0]) + hhdm_offset
 	if authenticated {
 		$if !aegis_verified_local {
 			if C.aegis_secure_boot_active() == 0 {
@@ -378,6 +497,9 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 		if !core.sha256_eq(&manifest.digest, &enrolled_sha256) {
 			C.aegis_fail(0x42, 0)
 		}
+		// The enrolled digest covers the cmdline bytes appended to the header.
+		cmdline_addr = mft_addr + core.manifest_size + hhdm_offset
+		C.aegis_write64(mft_addr + core.manifest_size + u64(manifest.cmdline_len), 0)
 		puts(unsafe { &msg_auth[0] }, 11)
 	}
 
@@ -474,6 +596,29 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 	if req_count <= 0 {
 		C.aegis_fail(0x16, u64(req_count))
 	}
+	mut requested_stack_size := u64(65536)
+	mut handoff_entry := elf.entry
+	for i := 0; i < req_count; i++ {
+		d := unsafe { discovered[i] }
+		req_phys := file_offset_to_phys(unsafe { &u8(file_addr) }, file_size, &elf, kbase, min_vaddr, d.off)
+		if req_phys == 0 {
+			C.aegis_fail(0x19, d.off)
+		}
+		if d.kind == core.req_stack_size {
+			requested_stack_size = C.aegis_read64(req_phys + 32)
+		} else if d.kind == core.req_entry_point {
+			override := C.aegis_read64(req_phys + 32)
+			if override >= min_vaddr && override < max_vaddr {
+				handoff_entry = override
+			}
+		}
+	}
+	if requested_stack_size < 65536 {
+		requested_stack_size = 65536
+	}
+	if requested_stack_size > 1024 * 1024 {
+		requested_stack_size = 1024 * 1024
+	}
 
 	// 4. Get the EFI memory map for HHDM sizing and later Limine conversion.
 	mut map_size := u64(65536)
@@ -482,6 +627,9 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 	mut desc_size := u64(0)
 	mut desc_version := u32(0)
 	mut ram_end := u64(0)
+	mut mmio_bases := [max_mmio]u64{}
+	mut mmio_sizes := [max_mmio]u64{}
+	mut mmio_count := u64(0)
 	for attempt := 0; attempt < 4; attempt++ {
 		mut st := C.aegis_boot_get_memmap(&map_size, unsafe { &u8(map_buf) }, &map_key, &desc_size, &desc_version)
 		if st == 0 {
@@ -501,26 +649,41 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 	for i := u64(0); i < map_count; i++ {
 		desc := map_buf + i * desc_size
 		raw_type := u32(C.aegis_read64(desc) & 0xffffffff)
+		base := C.aegis_read64(desc + 8)
+		size := C.aegis_read64(desc + 24) * page_size
+		if raw_type == 11 || raw_type == 12 { // MMIO / MMIO port space
+			if mmio_count < max_mmio {
+				unsafe {
+					mmio_bases[mmio_count] = base
+					mmio_sizes[mmio_count] = size
+				}
+				mmio_count++
+			}
+			continue
+		}
 		if raw_type < 1 || raw_type > 7 { // only RAM-bearing EFI types
 			continue
 		}
-		base := C.aegis_read64(desc + 8)
-		end := base + C.aegis_read64(desc + 24) * page_size
+		end := base + size
 		if end > base && end > ram_end {
 			ram_end = end
 		}
 	}
 
-	// 5. Build x86_64 page tables: kernel higher-half, HHDM, identity map.
+	// 5. Build page tables: kernel higher-half, HHDM, identity map.
 	g_pt_base = alloc_pages(max_pt_pages)
 	g_pt_next = 0
-	pml4 := pt_alloc()
+	pt_root := pt_alloc() // PML4 on x86_64, level-0 table on aarch64
 	mut vaddr := core.align_up(min_vaddr, page_size)
 	kernel_virt_end := core.align_up(max_vaddr, page_size)
 	for vaddr < kernel_virt_end {
 		phys := kbase + (vaddr - min_vaddr)
 		flags := segment_flags(&segs, seg_count, vaddr)
-		map_4k(pml4, vaddr, phys, (flags & core.pf_w) != 0, (flags & core.pf_x) != 0)
+		$if aegis_arm64 ? {
+			a64_map_4k(pt_root, vaddr, phys, (flags & core.pf_x) != 0)
+		} $else {
+			map_4k(pt_root, vaddr, phys, (flags & core.pf_w) != 0, (flags & core.pf_x) != 0)
+		}
 		vaddr += page_size
 	}
 	// Limine base rev 2 HHDM covers low MMIO (e.g. LAPIC at 0xfee00000)
@@ -531,8 +694,19 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 		hhdm_end = 0x100000000
 	}
 	for paddr < hhdm_end {
-		map_2m(pml4, hhdm_offset + paddr, paddr)
-		map_2m(pml4, paddr, paddr) // identity map for the handoff trampoline
+		$if aegis_arm64 ? {
+			// Device-nGnRnE (MAIR Attr1) for MMIO so UART/controller
+			// accesses are never trapped in the data cache.
+			mut attr := u64(0) // Normal WB
+			if is_mmio_range(paddr, 2 * 1024 * 1024, mut &mmio_bases, mut &mmio_sizes, mmio_count) {
+				attr = 1
+			}
+			a64_map_2m(pt_root, hhdm_offset + paddr, paddr, attr)
+			a64_map_2m(pt_root, paddr, paddr, attr)
+		} $else {
+			map_2m(pt_root, hhdm_offset + paddr, paddr)
+			map_2m(pt_root, paddr, paddr) // identity map for the handoff trampoline
+		}
 		paddr += 2 * 1024 * 1024
 	}
 
@@ -574,6 +748,57 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 	C.aegis_write64(exec_addr_resp + 8, kbase)
 	C.aegis_write64(exec_addr_resp + 16, min_vaddr)
 
+	cmdline_resp := alloc_pool(16)
+	C.aegis_write64(cmdline_resp, 0)
+	C.aegis_write64(cmdline_resp + 8, cmdline_addr)
+
+	efi_st_resp := alloc_pool(16)
+	C.aegis_write64(efi_st_resp, 0)
+	C.aegis_write64(efi_st_resp + 8, u64(system_table) + hhdm_offset)
+
+	efi_memmap_resp := alloc_pool(40) // filled after the final GetMemoryMap
+	C.aegis_write64(efi_memmap_resp, 0)
+
+	kfile_resp := alloc_pool(16)
+	kfile := alloc_pool(96) // struct limine_file
+	C.aegis_write64(kfile_resp, 0)
+	C.aegis_write64(kfile_resp + 8, kfile + hhdm_offset)
+	C.aegis_write64(kfile + 8, kbase + hhdm_offset)
+	C.aegis_write64(kfile + 16, file_size)
+	C.aegis_write64(kfile + 24, u64(&kernel_path[0]) + hhdm_offset)
+	C.aegis_write64(kfile + 32, cmdline_addr)
+
+	stack_resp := alloc_pool(16)
+	C.aegis_write64(stack_resp, 0)
+	entry_resp := alloc_pool(16)
+	C.aegis_write64(entry_resp, 0)
+	boot_time_resp := alloc_pool(16)
+	C.aegis_write64(boot_time_resp, 0)
+	C.aegis_write64(boot_time_resp + 8, u64(C.aegis_boot_unix_time()))
+
+	rsdp_resp := alloc_pool(16)
+	C.aegis_write64(rsdp_resp, 0)
+	rsdp := C.aegis_find_config_table(unsafe { &guid_acpi2[0] })
+	if rsdp != 0 {
+		C.aegis_write64(rsdp_resp + 8, rsdp + hhdm_offset)
+	}
+
+	smbios_resp := alloc_pool(24)
+	C.aegis_write64(smbios_resp, 0)
+	smbios2 := C.aegis_find_config_table(unsafe { &guid_smbios2[0] })
+	smbios3 := C.aegis_find_config_table(unsafe { &guid_smbios3[0] })
+	if smbios2 != 0 {
+		C.aegis_write64(smbios_resp + 8, smbios2 + hhdm_offset)
+	}
+	if smbios3 != 0 {
+		C.aegis_write64(smbios_resp + 16, smbios3 + hhdm_offset)
+	}
+
+	paging_resp := alloc_pool(24)
+	C.aegis_write64(paging_resp, 0)
+	C.aegis_write64(paging_resp + 8, 0) // 4-level paging
+	C.aegis_write64(paging_resp + 16, 0)
+
 	// Patch kernel request structs with HHDM response pointers.
 	for i := 0; i < req_count; i++ {
 		unsafe {
@@ -583,7 +808,11 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 				C.aegis_fail(0x19, d.off)
 			}
 			if d.kind == core.req_base_rev {
-				C.aegis_write64(req_phys + 16, 0) // base revision 2 supported
+				// Only acknowledge base revisions <= 2 (Aegis/Limine rev 2);
+				// leave higher revisions untouched so the kernel detects it.
+				if C.aegis_read64(req_phys + 16) <= 2 {
+					C.aegis_write64(req_phys + 16, 0)
+				}
 				continue
 			}
 			mut resp := u64(0)
@@ -599,6 +828,26 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 				resp = fw_resp
 			} else if d.kind == core.req_executable_address {
 				resp = exec_addr_resp
+			} else if d.kind == core.req_cmdline {
+				resp = cmdline_resp
+			} else if d.kind == core.req_efi_system_table {
+				resp = efi_st_resp
+			} else if d.kind == core.req_efi_memmap {
+				resp = efi_memmap_resp
+			} else if d.kind == core.req_kernel_file {
+				resp = kfile_resp
+			} else if d.kind == core.req_stack_size {
+				resp = stack_resp
+			} else if d.kind == core.req_entry_point {
+				resp = entry_resp
+			} else if d.kind == core.req_date_at_boot {
+				resp = boot_time_resp
+			} else if d.kind == core.req_rsdp {
+				resp = rsdp_resp
+			} else if d.kind == core.req_smbios {
+				resp = smbios_resp
+			} else if d.kind == core.req_paging_mode {
+				resp = paging_resp
 			}
 			if resp != 0 {
 				C.aegis_write64(req_phys + 40, resp + hhdm_offset)
@@ -606,11 +855,30 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 		}
 	}
 
+	// Allocate the dedicated Limine kernel stack from bootloader-reclaimable
+	// pages (also used by SMP APs once brought up).
+	stack_pages := (requested_stack_size + page_size - 1) / page_size
+	stack_base := alloc_pages(stack_pages)
+	if stack_base == 0 {
+		C.aegis_fail(0x1c, stack_pages)
+	}
+	stack_top := (stack_base + requested_stack_size) & ~u64(15)
+
 	// 7. Print diagnostics, then refresh the memory map as the very last UEFI
 	// call before ExitBootServices (ConOut itself may allocate pool memory).
 	puts(unsafe { &msg_handoff[0] }, 14)
 	map_size = 65536
-	mut final_st := C.aegis_boot_get_memmap(&map_size, unsafe { &u8(map_buf) }, &map_key, &desc_size, &desc_version)
+	mut final_st := u64(5)
+	for attempt := 0; attempt < 4 && final_st == 5; attempt++ {
+		final_st = C.aegis_boot_get_memmap(&map_size, unsafe { &u8(map_buf) }, &map_key, &desc_size, &desc_version)
+		if final_st == 5 { // EFI_BUFFER_TOO_SMALL: map_buf was too small
+			map_size += 65536
+			map_buf = alloc_pool(map_size)
+			if map_buf == 0 {
+				C.aegis_fail(0x1b, map_size)
+			}
+		}
+	}
 	if final_st != 0 {
 		C.aegis_fail(0x1b, final_st)
 	}
@@ -657,10 +925,18 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 	}
 	C.aegis_write64(memmap_resp + 8, count)
 	C.aegis_write64(memmap_resp + 16, memmap_ptrs + hhdm_offset)
+	C.aegis_write64(efi_memmap_resp + 8, map_buf + hhdm_offset)
+	C.aegis_write64(efi_memmap_resp + 16, map_size)
+	C.aegis_write64(efi_memmap_resp + 24, desc_size)
+	C.aegis_write64(efi_memmap_resp + 32, u64(desc_version))
 
 	// 9. Quiesce firmware interrupts and jump to the kernel.
 	C.aegis_quiesce_interrupts()
-	C.aegis_enter_kernel_hhdm(elf.entry, pml4, hhdm_offset)
+	$if aegis_arm64 ? {
+		C.aegis_enter_kernel_a64(handoff_entry, pt_root, stack_top)
+	} $else {
+		C.aegis_enter_kernel_hhdm(handoff_entry, pt_root, hhdm_offset, stack_top)
+	}
 	wait_forever()
 	return 0
 }

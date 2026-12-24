@@ -5,6 +5,7 @@ module core
 // No text grammar, no variable-length fields, no allocations.
 pub const manifest_size = u64(96)
 pub const manifest_version = u32(1)
+pub const max_cmdline_len = u32(4096)
 
 pub const manifest_flag_require_tpm = u32(1 << 0)
 pub const manifest_flag_allow_chainload = u32(1 << 1)
@@ -56,10 +57,15 @@ pub fn parse_manifest(buf &u8, len u64, mut out &Manifest) bool {
 	if !read_le64(buf, len, 80, &out.boot_version) || out.boot_version < out.min_version {
 		return false
 	}
-	if !read_le32(buf, len, 88, &out.cmdline_len) || out.cmdline_len > 4096 {
+	if !read_le32(buf, len, 88, &out.cmdline_len) || out.cmdline_len > max_cmdline_len {
 		return false
 	}
-	return sha256_sum(buf, manifest_size, &out.digest)
+	// The digest authenticates the 96-byte header AND the trailing cmdline
+	// bytes, so an enrolled digest pins the exact kernel command line too.
+	if len != manifest_size + u64(out.cmdline_len) {
+		return false
+	}
+	return sha256_sum(buf, len, &out.digest)
 }
 
 pub fn manifest_is_zero_hash(hash &[32]u8) bool {
