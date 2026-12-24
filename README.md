@@ -38,12 +38,18 @@ addons, so they add breadth without enlarging the authenticated attack surface.
 - [x] Research and design (P0 planning complete)
 - [x] P0: V → UEFI PE spike for both architectures (both boot in QEMU/OVMF)
 - [x] P0 host parser tests (`v test src/core`)
-- [x] P1: x86_64 core loader boots `loom` in QEMU/OVMF (aarch64 loader starts)
-- [ ] P1: aarch64 handoff, SMP AP startup, full Limine rev 6 features
-- [x] P2: canonical SHA-256 manifest, enrolled digest, Secure Boot / TPM PCR 11
-- [ ] P2: anti-rollback NV counter, BLS boot counting, full PKI test suite
-- [ ] P3: BLS/UKI, Multiboot2, chainload, signed UX module
-- [ ] P4: fuzzing CI, signed addon ABI, extra filesystems
+- [x] P1: x86_64 and aarch64 core loaders hand off to kernels in QEMU/OVMF
+- [x] P1: extended Limine rev 6 responses (cmdline, EFI ST/memmap, kernel file,
+  stack size, entry point, boot time, RSDP, SMBIOS, paging mode)
+- [ ] P1: SMP AP startup (x86_64 SIPI/MADT, aarch64 PSCI)
+- [x] P2: canonical SHA-256 manifest (header + signed cmdline), enrolled
+  digest, Secure Boot + TPM PCR 11, SBAT, TPM NV anti-rollback check
+- [x] P2: BLS fixed-width boot counting core, full Secure Boot PKI test suite
+  (`tools/secureboot_swtpm_test.sh`); swtpm NV phase blocked on WSL QEMU SMM
+- [x] P3: firmware-verified UEFI chainload with signed-manifest policy gate
+- [ ] P3: BLS Type #1/#2 + UKI discovery, Multiboot2, signed UX module
+- [x] P4: deterministic host parser fuzz corpus + manifest tamper property
+- [ ] P4: CI fuzzing (ASan/UBSan), signed addon ABI, extra filesystems
 
 ## Build
 

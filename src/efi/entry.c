@@ -50,6 +50,12 @@ void aegis_puts_ascii(uint8_t *text, uint64_t length) {
     }
 }
 
+/* SBAT generation metadata for Secure Boot revocation (SHIM/SBAT.md). */
+__attribute__((section(".sbat"), used))
+const char aegis_sbat[] =
+    "sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim/blob/main/SBAT.md\n"
+    "aegis,1,Aegis Boot,aegis,1,https://github.com/metif12/aegis-boot\n";
+
 EFI_STATUS EfiMain(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_table) {
     if (system_table == 0) {
         return 1;
@@ -471,6 +477,77 @@ uint64_t aegis_tpm_measure(uint32_t pcr, uint64_t data_addr, uint64_t data_len,
         event_buf[18 + i] = (uint8_t)description[i];
     }
     return (uint64_t)tcg->HashLogExtendEvent(tcg, 0, data_addr, data_len, event_buf);
+}
+
+/* Read the TPM2 NV anti-rollback version (8-byte LE at NV index 0x01800001)
+ * via EFI_TCG2_PROTOCOL.SubmitCommand. An undefined NV index means version 0;
+ * any other transport/command error fails closed. */
+#define AEGIS_NV_VERSION_INDEX 0x01800001u
+
+static void aegis_put_le16(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+}
+static void aegis_put_le32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+}
+static uint64_t aegis_get_le64(const uint8_t *p) {
+    uint64_t v = 0;
+    for (int i = 0; i < 8; i++) {
+        v |= (uint64_t)p[i] << (i * 8);
+    }
+    return v;
+}
+
+uint64_t aegis_tpm_nv_version(uint64_t *out_version) {
+    if (out_version == 0) {
+        return EFI_INVALID_PARAMETER;
+    }
+    *out_version = 0;
+    if (g_bs == 0) {
+        return EFI_UNSUPPORTED;
+    }
+    EFI_TCG2_PROTOCOL *tcg = 0;
+    EFI_STATUS st = g_bs->LocateProtocol(&aegis_guid_tcg2, 0, (void **)&tcg);
+    if (st != EFI_SUCCESS || tcg == 0 || tcg->SubmitCommand == 0) {
+        return EFI_UNSUPPORTED; // No TPM2: anti-rollback unavailable
+    }
+    uint8_t cmd[32];
+    memset(cmd, 0, sizeof(cmd));
+    aegis_put_le16(cmd + 0, 0x8002);  // TPM2_ST_SESSIONS
+    aegis_put_le32(cmd + 2, (uint32_t)sizeof(cmd));
+    aegis_put_le32(cmd + 6, 0x0000014e); // TPM2_CC_NV_Read
+    aegis_put_le32(cmd + 10, AEGIS_NV_VERSION_INDEX);
+    aegis_put_le32(cmd + 14, 9);       // authorization area size (TPM2_RS_PW)
+    aegis_put_le32(cmd + 18, 0x40000009);
+    aegis_put_le16(cmd + 26, 8);       // read 8 bytes
+    aegis_put_le16(cmd + 28, 0);       // offset 0
+    uint8_t resp[64];
+    memset(resp, 0, sizeof(resp));
+    st = tcg->SubmitCommand(tcg, (uint32_t)sizeof(cmd), cmd,
+                            (uint32_t)sizeof(resp), resp);
+    if (st != EFI_SUCCESS) {
+        return (uint64_t)st;
+    }
+    uint32_t rc = (uint32_t)resp[6] | ((uint32_t)resp[7] << 8) |
+                  ((uint32_t)resp[8] << 16) | ((uint32_t)resp[9] << 24);
+    if (rc == 0) {
+        if (resp[10] != 8) {
+            return EFI_BAD_BUFFER_SIZE;
+        }
+        *out_version = aegis_get_le64(resp + 14);
+        return 0;
+    }
+    // TPM_RC_HANDLE (0x8b), TPM_RC_NV_UNINITIALIZED (0x14e), or
+    // TPM_RC_NV_AUTHORIZATION-related absence of the version NV index.
+    if (rc == 0x8b || rc == 0x14e || rc == 0x147) {
+        *out_version = 0;
+        return 0;
+    }
+    return (uint64_t)rc;
 }
 
 /* Locate a table in the EFI System Table's configuration table array. */

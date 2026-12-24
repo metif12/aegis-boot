@@ -83,13 +83,19 @@ typedef struct {
 
 /* TCG EFI Protocol 2.0 (EDK2 Tcg2Protocol.h). */
 typedef struct EFI_TCG2_PROTOCOL EFI_TCG2_PROTOCOL;
+typedef EFI_STATUS (*EFI_TCG2_SUBMIT_COMMAND)(EFI_TCG2_PROTOCOL *This,
+                                              uint32_t InputParameterBlockSize,
+                                              uint8_t *InputParameterBlock,
+                                              uint32_t OutputParameterBlockSize,
+                                              uint8_t *OutputParameterBlock);
+
 struct EFI_TCG2_PROTOCOL {
     void *GetCapability;
     void *GetEventLog;
     EFI_STATUS (*HashLogExtendEvent)(EFI_TCG2_PROTOCOL *This, uint64_t Flags,
                                      uint64_t DataToHash, uint64_t DataToHashLen,
                                      void *EfiTcgEvent);
-    void *SubmitCommand;
+    EFI_TCG2_SUBMIT_COMMAND SubmitCommand;
     void *GetActivePcrBanks;
     void *SetActivePcrBanks;
     void *GetResultOfSetActivePcrBanks;
@@ -291,5 +297,6 @@ uint64_t aegis_tpm_measure(uint32_t pcr, uint64_t data_addr, uint64_t data_len,
                            const char *description);
 uint64_t aegis_find_config_table(const EFI_GUID *guid);
 int64_t aegis_boot_unix_time(void);
+uint64_t aegis_tpm_nv_version(uint64_t *out_version);
 
 #endif

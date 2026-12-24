@@ -24,6 +24,7 @@ fn C.aegis_secure_boot_active() int
 fn C.aegis_tpm_measure(pcr u32, data_addr u64, data_len u64, description &u8) u64
 fn C.aegis_find_config_table(guid &u8) u64
 fn C.aegis_boot_unix_time() i64
+fn C.aegis_tpm_nv_version(out_version &u64) u64
 
 const hhdm_offset = u64(0xffff800000000000)
 const page_size = u64(4096)
@@ -496,6 +497,16 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 		}
 		if !core.sha256_eq(&manifest.digest, &enrolled_sha256) {
 			C.aegis_fail(0x42, 0)
+		}
+		// Anti-rollback: the signed boot_version must be >= the TPM NV monotonic
+		// version. The OS bless service advances the NV counter once per upgrade.
+		mut nv_version := u64(0)
+		mut nv_st := C.aegis_tpm_nv_version(&nv_version)
+		if nv_st != 0 && nv_st != 0x8000000000000003 {
+			C.aegis_fail(0x47, nv_st)
+		}
+		if manifest.boot_version < nv_version {
+			C.aegis_fail(0x46, manifest.boot_version)
 		}
 		// The enrolled digest covers the cmdline bytes appended to the header.
 		cmdline_addr = mft_addr + core.manifest_size + hhdm_offset
