@@ -5,6 +5,8 @@ pub const page_present = u64(1)
 pub const page_rw = u64(2)
 pub const page_ps = u64(0x80)
 pub const page_nx = u64(1) << 63
+pub const page_pcd = u64(1) << 3 // PAT2 = UC- with default PAT MSR
+pub const page_pat_2m = u64(1) << 12 // 2 MiB PDE PAT bit (PAT5 = WC)
 
 pub fn align_up(value u64, alignment u64) u64 {
 	return (value + alignment - 1) & ~(alignment - 1)
@@ -41,8 +43,12 @@ pub fn entry_4k(phys u64, writable bool, executable bool) u64 {
 	return e
 }
 
+pub fn entry_2m_flags(phys u64, extra u64) u64 {
+	return (phys & ~u64(0x1fffff)) | page_present | page_rw | page_ps | extra
+}
+
 pub fn entry_2m(phys u64, writable bool) u64 {
-	return (phys & ~u64(0x1fffff)) | page_present | page_rw | page_ps
+	return entry_2m_flags(phys, 0)
 }
 
 // AArch64, 4 KiB granule, 48-bit VA (VMSAv8-64).

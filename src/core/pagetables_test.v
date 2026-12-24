@@ -19,6 +19,8 @@ fn test_paging_entries() {
 	assert entry_4k(0x2000, false, true) == 0x2001
 	assert (entry_4k(0x2000, true, false) & page_nx) != 0
 	assert entry_2m(0x400000, true) == 0x400083
+	assert entry_2m_flags(0x400000, page_pcd) == 0x40008b
+	assert entry_2m_flags(0x400000, page_pcd | page_pat_2m) == 0x40108b
 	assert align_up(0x1001, 0x1000) == 0x2000
 	assert align_up(0x2000, 0x1000) == 0x2000
 }

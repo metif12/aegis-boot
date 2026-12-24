@@ -337,7 +337,7 @@ fn map_4k(pml4 u64, vaddr u64, phys u64, writable bool, executable bool) {
 	C.aegis_write64(pt + core.pt_index(vaddr) * 8, core.entry_4k(phys, writable, executable))
 }
 
-fn map_2m(pml4 u64, vaddr u64, phys u64) {
+fn map_2m(pml4 u64, vaddr u64, phys u64, extra_flags u64) {
 	p4_slot := pml4 + core.pml4_index(vaddr) * 8
 	mut pdpt := C.aegis_read64(p4_slot)
 	if (pdpt & 1) == 0 {
@@ -352,7 +352,7 @@ fn map_2m(pml4 u64, vaddr u64, phys u64) {
 		C.aegis_write64(pdpt_slot, pd | 3)
 	}
 	pd &= ~u64(0xfff)
-	C.aegis_write64(pd + core.pd_index(vaddr) * 8, core.entry_2m(phys, true))
+	C.aegis_write64(pd + core.pd_index(vaddr) * 8, core.entry_2m_flags(phys, extra_flags))
 }
 
 fn a64_map_2m(root u64, vaddr u64, phys u64, attr_index u64) {
@@ -771,6 +771,18 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 		}
 	}
 
+	// Query GOP before page-table construction so the framebuffer can be
+	// mapped write-combining (PAT5=WC) in the identity and HHDM windows.
+	mut fb_base := u64(0)
+	mut fb_size := u64(0)
+	mut fb_width := u32(0)
+	mut fb_height := u32(0)
+	mut fb_pitch := u32(0)
+	mut fb_bpp := u16(0)
+	mut fb_masks := [6]u8{}
+	fb_ok := C.aegis_gop_framebuffer(&fb_base, &fb_size, &fb_width, &fb_height,
+		&fb_pitch, &fb_bpp, unsafe { &fb_masks[0] })
+
 	// 5. Build page tables: kernel higher-half, HHDM, identity map.
 	g_pt_base = alloc_pages(max_pt_pages)
 	g_pt_next = 0
@@ -807,8 +819,15 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 			a64_map_2m(pt_root, hhdm_offset + paddr, paddr, attr)
 			a64_map_2m(pt_root, paddr, paddr, attr)
 		} $else {
-			map_2m(pt_root, hhdm_offset + paddr, paddr)
-			map_2m(pt_root, paddr, paddr) // identity map for the handoff trampoline
+			// Default PAT MSR: PAT2=UC- (PCD), PAT5=WC (PCD+PAT).
+			mut cache_flags := u64(0) // WB
+			if is_mmio_range(paddr, 2 * 1024 * 1024, mut &mmio_bases, mut &mmio_sizes, mmio_count) || paddr == 0xfee00000 {
+				cache_flags = core.page_pcd // UC- for MMIO/LAPIC
+			} else if fb_ok == 1 && paddr < fb_base + fb_size && paddr + 2 * 1024 * 1024 > fb_base {
+				cache_flags = core.page_pcd | core.page_pat_2m // WC for framebuffer
+			}
+			map_2m(pt_root, hhdm_offset + paddr, paddr, cache_flags)
+			map_2m(pt_root, paddr, paddr, cache_flags) // identity map
 		}
 		paddr += 2 * 1024 * 1024
 	}
@@ -924,15 +943,7 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 	C.aegis_write64(fb_resp + 8, 1)
 	C.aegis_write64(fb_resp + 16, fb_ptrs + hhdm_offset)
 	C.aegis_write64(fb_ptrs, fb + hhdm_offset)
-	mut fb_base := u64(0)
-	mut fb_size := u64(0)
-	mut fb_width := u32(0)
-	mut fb_height := u32(0)
-	mut fb_pitch := u32(0)
-	mut fb_bpp := u16(0)
-	mut fb_masks := [6]u8{}
-	if C.aegis_gop_framebuffer(&fb_base, &fb_size, &fb_width, &fb_height,
-		&fb_pitch, &fb_bpp, unsafe { &fb_masks[0] }) == 1 {
+	if fb_ok == 1 {
 		C.aegis_write64(fb, 0)
 		C.aegis_write64(fb + 8, fb_base + hhdm_offset)
 		C.aegis_write64(fb + 16, u64(fb_width))
