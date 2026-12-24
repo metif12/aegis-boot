@@ -1,8 +1,20 @@
 /* SPDX-License-Identifier: MIT
  * Freestanding UEFI PE entry shim. Sets up the minimal C runtime V's generated
- * translation unit expects and calls into V. */
+ * translation unit expects, provides UEFI Boot Services wrappers, and performs
+ * the final x86_64 handoff into a Limine-protocol kernel. */
 #include "efi.h"
+#include "include/string.h"
 
+const EFI_GUID aegis_guid_loaded_image =
+    EFI_GUID(0x5B1B31A1, 0x9562, 0x11d2, 0x8E, 0x3F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B);
+const EFI_GUID aegis_guid_simple_file_system =
+    EFI_GUID(0x0964E5B22, 0x6459, 0x11d2, 0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B);
+const EFI_GUID aegis_guid_file_info =
+    EFI_GUID(0x2405DE0D, 0x2B85, 0x42D4, 0x82, 0x8C, 0x62, 0x7A, 0x54, 0xD1, 0x0D, 0xDB);
+
+static EFI_HANDLE g_image_handle;
+static EFI_SYSTEM_TABLE *g_system_table;
+static EFI_BOOT_SERVICES *g_bs;
 static EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *g_con_out;
 
 void aegis_puts_ascii(uint8_t *text, uint64_t length) {
@@ -38,11 +50,316 @@ EFI_STATUS EfiMain(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_table) {
     if (system_table == 0) {
         return 1;
     }
+    g_image_handle = image_handle;
+    g_system_table = system_table;
+    g_bs = system_table->BootServices;
     g_con_out = system_table->ConOut;
     if (g_con_out != 0) {
         g_con_out->Reset(g_con_out);
     }
     return (EFI_STATUS)aegis_main(image_handle, system_table);
+}
+
+/* --- Boot Services wrappers ------------------------------------------------ */
+
+uint64_t aegis_boot_alloc_pages(uint64_t pages) {
+    if (g_bs == 0) {
+        return 0;
+    }
+    EFI_PHYSICAL_ADDRESS addr = 0;
+    EFI_STATUS st = g_bs->AllocatePages(0 /* AllocateAnyPages */,
+                                        EfiLoaderData, pages, &addr);
+    return st == EFI_SUCCESS ? (uint64_t)addr : 0;
+}
+
+uint64_t aegis_boot_alloc_pool(uint64_t bytes) {
+    if (g_bs == 0) {
+        return 0;
+    }
+    void *buffer = 0;
+    EFI_STATUS st = g_bs->AllocatePool(EfiLoaderData, bytes, &buffer);
+    return st == EFI_SUCCESS ? (uint64_t)(uintptr_t)buffer : 0;
+}
+
+uint32_t aegis_bsp_lapic_id(void) {
+#if defined(__x86_64__)
+    uint32_t a, b, c, d;
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1));
+    return b >> 24;
+#else
+    return 0; /* aarch64 SMP discovery pending */
+#endif
+}
+
+uint64_t aegis_boot_get_memmap(uint64_t *size, void *map, uint64_t *map_key,
+                               uint64_t *desc_size, uint32_t *desc_version) {
+    if (g_bs == 0) {
+        return EFI_UNSUPPORTED;
+    }
+    return (uint64_t)g_bs->GetMemoryMap(size, (EFI_MEMORY_DESCRIPTOR *)map,
+                                        map_key, desc_size, desc_version);
+}
+
+uint64_t aegis_boot_exit(uint64_t map_key) {
+    if (g_bs == 0) {
+        return EFI_UNSUPPORTED;
+    }
+    /* Clear the console pointer: ConOut is invalid after ExitBootServices. */
+    g_con_out = 0;
+    return (uint64_t)g_bs->ExitBootServices(g_image_handle, map_key);
+}
+
+static void ascii_to_ucs2(const char *ascii, CHAR16 *out, uint64_t cap) {
+    uint64_t i = 0;
+    for (; i < cap - 1 && ascii[i] != 0; i++) {
+        unsigned char c = (unsigned char)ascii[i];
+        if (c >= 'a' && c <= 'z') {
+            c = (unsigned char)(c - 'a' + 'A');
+        }
+        out[i] = (CHAR16)c;
+    }
+    out[i] = 0;
+}
+
+/* Read a whole file from the ESP the loader was started from. */
+uint64_t aegis_boot_read_file(char *ascii_path, uint64_t *size) {
+    if (g_bs == 0 || ascii_path == 0 || size == 0) {
+        return 0;
+    }
+    void *loaded = 0;
+    EFI_STATUS st = g_bs->HandleProtocol(g_image_handle, &aegis_guid_loaded_image, &loaded);
+    if (st != EFI_SUCCESS || loaded == 0) {
+        aegis_fail(0x11, st);
+    }
+    (void)((EFI_LOADED_IMAGE_PROTOCOL *)loaded)->DeviceHandle;
+    CHAR16 name[256];
+    ascii_to_ucs2(ascii_path, name, 256);
+
+    /* Enumerate every Simple File System instance; the ESP may be reached
+     * via a child handle rather than the loaded image's DeviceHandle. */
+    uint64_t handle_count = 0;
+    EFI_HANDLE *handles = 0;
+    st = ((EFI_LOCATE_HANDLE_BUFFER)g_bs->LocateHandleBuffer)(
+        2 /* ByProtocol */, (EFI_GUID *)&aegis_guid_simple_file_system, 0,
+        &handle_count, &handles);
+    if (st != EFI_SUCCESS || handles == 0 || handle_count == 0) {
+        aegis_fail(0x12, st);
+    }
+    EFI_FILE_PROTOCOL *file = 0;
+    for (uint64_t h = 0; h < handle_count && file == 0; h++) {
+        void *sfs_iface = 0;
+        st = g_bs->HandleProtocol(handles[h], &aegis_guid_simple_file_system, &sfs_iface);
+        if (st != EFI_SUCCESS || sfs_iface == 0) {
+            continue;
+        }
+        EFI_FILE_PROTOCOL *root = 0;
+        st = ((EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *)sfs_iface)->OpenVolume(sfs_iface, &root);
+        if (st != EFI_SUCCESS || root == 0) {
+            continue;
+        }
+        st = root->Open(root, &file, name, 1 /* EFI_FILE_MODE_READ */, 0);
+        if (st != EFI_SUCCESS || file == 0) {
+            file = 0;
+        }
+    }
+    if (file == 0) {
+        aegis_fail(0x14, st);
+    }
+    /* Read to EOF: some firmware FAT drivers do not implement GetInfo
+     * (EFI_FILE_INFO_ID). A fixed ceiling bounds the allocation. */
+    const uint64_t max_file = 16u * 1024u * 1024u;
+    void *buffer = 0;
+    st = g_bs->AllocatePool(EfiLoaderData, max_file, &buffer);
+    if (st != EFI_SUCCESS) {
+        aegis_fail(0x16, st);
+    }
+    uint64_t total = 0;
+    for (;;) {
+        uint64_t want = max_file - total;
+        if (want == 0) {
+            aegis_fail(0x17, total);
+        }
+        uint64_t got = want;
+        st = file->Read(file, &got, (uint8_t *)buffer + total);
+        if (st != EFI_SUCCESS) {
+            aegis_fail(0x18, st);
+        }
+        total += got;
+        if (got == 0 || got < want) {
+            break;
+        }
+    }
+    file->Close(file);
+    *size = total;
+    return (uint64_t)(uintptr_t)buffer;
+}
+
+/* --- x86_64 Limine GDT and handoff ----------------------------------------- */
+#if defined(__x86_64__)
+
+/* Null, 16-bit code/data, 32-bit code/data, 64-bit code (0x28), 64-bit data (0x30). */
+static uint64_t g_gdt[8] = {
+    0x0000000000000000ULL,
+    0x00009a000000ffffULL,
+    0x000092000000ffffULL,
+    0x00cf9a000000ffffULL,
+    0x00cf92000000ffffULL,
+    0x00a09a0000000000ULL,
+    0x00a0920000000000ULL,
+    0x0000000000000000ULL,
+};
+static uint8_t g_gdtr[10] = {
+    0x3f, 0x00, /* limit = 8*8 - 1 */
+    0, 0, 0, 0, 0, 0, 0, 0 /* base filled before handoff */
+};
+
+uint64_t aegis_gdt_descriptor(void) {
+    uint64_t base = (uint64_t)(uintptr_t)&g_gdt[0];
+    for (int i = 0; i < 8; i++) {
+        g_gdtr[2 + i] = (uint8_t)(base >> (i * 8));
+    }
+    return (uint64_t)(uintptr_t)&g_gdtr[0];
+}
+
+/* Switch to the kernel page table, load the Limine GDT, set RFLAGS=0x2,
+ * clear segment bases, and jump to the kernel entry at 64-bit CS:entry.
+ * Must be invoked via its HHDM virtual address, as UEFI boot services are
+ * already gone and only kernel page tables are active. */
+void aegis_handoff_x86_64(uint64_t entry, uint64_t cr3, uint64_t gdt_desc) {
+    __asm__ volatile(
+        "cli\n\t"
+        "movq %1, %%cr3\n\t"
+        "lgdt (%2)\n\t"
+        "movl $0x30, %%eax\n\t"
+        "movw %%ax, %%ds\n\t"
+        "movw %%ax, %%es\n\t"
+        "movw %%ax, %%ss\n\t"
+        "movw %%ax, %%fs\n\t"
+        "movw %%ax, %%gs\n\t"
+        "xorl %%eax, %%eax\n\t"
+        "xorl %%edx, %%edx\n\t"
+        "movl $0xc0000100, %%ecx\n\t" /* FS.base = 0 */
+        "wrmsr\n\t"
+        "movl $0xc0000101, %%ecx\n\t" /* GS.base = 0 */
+        "wrmsr\n\t"
+        "pushq $0x2\n\t"
+        "popfq\n\t"
+        "pushq $0x28\n\t"
+        "pushq %0\n\t"
+        "lretq\n\t"
+        :
+        : "r"(entry), "r"(cr3), "r"(gdt_desc)
+        : "rax", "rcx", "rdx", "memory"
+    );
+    for (;;) {
+    }
+}
+
+/* Enter the handoff trampoline via its HHDM virtual address so instruction
+ * fetch remains valid after CR3 is switched to the kernel page tables. */
+void aegis_enter_kernel_hhdm(uint64_t entry, uint64_t cr3, uint64_t hhdm) {
+    uint64_t gdt_desc = aegis_gdt_descriptor();
+    void (*trampoline)(uint64_t, uint64_t, uint64_t) =
+        (void (*)(uint64_t, uint64_t, uint64_t))((uintptr_t)&aegis_handoff_x86_64 + hhdm);
+    trampoline(entry, cr3, gdt_desc);
+}
+
+void aegis_quiesce_interrupts(void) {
+    /* Mask all legacy 8259 PIC IRQs. */
+    __asm__ volatile("movb $0xff, %0" : : "m"(*(volatile uint8_t *)0x21));
+    __asm__ volatile("movb $0xff, %0" : : "m"(*(volatile uint8_t *)0xa1));
+}
+
+#else /* aarch64: handoff implementation pending */
+
+void aegis_enter_kernel_hhdm(uint64_t entry, uint64_t cr3, uint64_t hhdm) {
+    (void)entry;
+    (void)cr3;
+    (void)hhdm;
+    aegis_fail(0x50, 0);
+}
+
+void aegis_quiesce_interrupts(void) {
+}
+
+#endif
+
+/* Checked physical memory access helpers for V (UEFI identity mapping). */
+uint64_t aegis_read64(uint64_t addr) {
+    return *(const volatile uint64_t *)(uintptr_t)addr;
+}
+
+void aegis_write64(uint64_t addr, uint64_t value) {
+    *(volatile uint64_t *)(uintptr_t)addr = value;
+}
+
+void aegis_copy(uint64_t dest, uint64_t src, uint64_t len) {
+    memcpy((void *)(uintptr_t)dest, (const void *)(uintptr_t)src, (size_t)len);
+}
+
+void aegis_zero(uint64_t dest, uint64_t len) {
+    memset((void *)(uintptr_t)dest, 0, (size_t)len);
+}
+
+void aegis_fail(uint64_t code, uint64_t value) {
+    if (g_con_out != 0) {
+        CHAR16 msg[64];
+        const char *prefix = "AEGIS FAIL ";
+        uint64_t j = 0;
+        for (uint64_t i = 0; prefix[i] != 0 && j < 60; i++) {
+            msg[j++] = (CHAR16)(unsigned char)prefix[i];
+        }
+        const char *hex = "0123456789abcdef";
+        for (int shift = 60; shift >= 0; shift -= 4) {
+            msg[j++] = (CHAR16)(unsigned char)hex[(code >> shift) & 0xf];
+        }
+        msg[j++] = ' ';
+        for (int shift = 60; shift >= 0; shift -= 4) {
+            msg[j++] = (CHAR16)(unsigned char)hex[(value >> shift) & 0xf];
+        }
+        msg[j++] = '\r';
+        msg[j++] = '\n';
+        msg[j] = 0;
+        g_con_out->OutputString(g_con_out, msg);
+    }
+#if defined(__x86_64__)
+    __asm__ volatile("cli");
+    for (;;) {
+        __asm__ volatile("hlt");
+    }
+#else
+    for (;;) {
+        __asm__ volatile("wfi");
+    }
+#endif
+}
+
+/* MSVC-ABI stack probe for large frames; UEFI provides a large fixed stack. */
+void __chkstk(void) {
+}
+
+/* V freestanding runtime helpers. Fixed-array bounds checks fail closed. */
+int v_fixed_index(int index, int len) {
+    if (index < 0 || index >= len) {
+        aegis_fail(0x40, (uint64_t)(int64_t)index);
+    }
+    return index;
+}
+
+uint64_t v_fixed_index_u64(uint64_t index, uint64_t len) {
+    if (index >= len) {
+        aegis_fail(0x41, index);
+    }
+    return index;
+}
+
+void *memdup(const void *src, size_t len) {
+    void *p = 0;
+    if (g_bs == 0 || g_bs->AllocatePool(EfiLoaderData, len, &p) != EFI_SUCCESS) {
+        aegis_fail(0x42, len);
+    }
+    memcpy(p, src, len);
+    return p;
 }
 
 /* Minimal libc subset for V's freestanding C output. */

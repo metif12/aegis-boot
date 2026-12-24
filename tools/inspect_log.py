@@ -1,4 +1,5 @@
 import sys
 d = open(sys.argv[1], 'rb').read()
-i = d.find(b'starting Boot0001')
-print(repr(d[i:i + 260]))
+marker = sys.argv[2].encode() if len(sys.argv) > 2 else b'starting Boot0001'
+i = d.find(marker)
+print(repr(d[i:i + 320]))

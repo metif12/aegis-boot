@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: MIT
+module core
+
+fn test_paging_indices() {
+	v := u64(0xffffffff80001234)
+	assert pml4_index(v) == 511
+	assert pdpt_index(v) == 255
+	assert pd_index(v) == 0
+	assert pt_index(v) == 1
+	h := u64(0xffff800000003000)
+	assert pml4_index(h) == 256
+	assert pdpt_index(h) == 0
+	assert pd_index(h) == 0
+	assert pt_index(h) == 3
+}
+
+fn test_paging_entries() {
+	assert entry_4k(0x2000, true, true) == 0x2003
+	assert entry_4k(0x2000, false, true) == 0x2001
+	assert (entry_4k(0x2000, true, false) & page_nx) != 0
+	assert entry_2m(0x400000, true) == 0x400083
+	assert align_up(0x1001, 0x1000) == 0x2000
+	assert align_up(0x2000, 0x1000) == 0x2000
+}

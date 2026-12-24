@@ -10,10 +10,13 @@ mformat -i "$IMG" -C -h 64 -s 32 -t 64 ::
 mmd -i "$IMG" ::/EFI
 mmd -i "$IMG" ::/EFI/BOOT
 mcopy -i "$IMG" build/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
+if [ -f ../loom/target/loom.elf ]; then
+    mcopy -i "$IMG" ../loom/target/loom.elf ::/loom.elf
+fi
 mdir -i "$IMG" ::/EFI/BOOT
 
 rm -f build/serial_x64.log
-/usr/bin/timeout 20 /usr/bin/qemu-system-x86_64 \
+/usr/bin/timeout 45 /usr/bin/qemu-system-x86_64 \
   -machine q35 -m 256 \
   -bios /usr/share/ovmf/OVMF.fd \
   -drive file="$IMG",format=raw \
@@ -23,4 +26,5 @@ cat build/serial_x64.log >> build/qemu_x64.log
 
 echo "--- log size: $(wc -c < build/qemu_x64.log) ---"
 cat -v build/qemu_x64.log | tail -40
-grep -q 'AEGIS P0 OK' build/qemu_x64.log && echo "X64_BOOT_PASS"
+grep -q 'AEGIS P1 START' build/qemu_x64.log && echo "X64_LOADER_STARTED"
+grep -q 'memmap entries:' build/qemu_x64.log && echo "X64_LOOM_BOOT_PASS"

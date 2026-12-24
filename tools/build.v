@@ -33,6 +33,7 @@ fn build() ! {
 		'-shared',
 		'-no-builtin',
 		'-no-closures',
+		'-enable-globals',
 		'-os',
 		'vinix',
 		'-target-libc-headers',

@@ -1,4 +1,6 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT
+ * Minimal UEFI definitions, matching EDK2 MdePkg/Include/Uefi/UefiSpec.h
+ * and the UEFI 2.10 Simple File System / File protocols. */
 #ifndef AEGIS_EFI_H
 #define AEGIS_EFI_H
 
@@ -6,18 +8,43 @@
 #include <stdint.h>
 
 typedef void *EFI_HANDLE;
+typedef void *EFI_EVENT;
 typedef uint64_t EFI_STATUS;
 typedef uint16_t CHAR16;
 typedef uint8_t BOOLEAN;
+typedef uint64_t EFI_PHYSICAL_ADDRESS;
+typedef uint64_t EFI_VIRTUAL_ADDRESS;
+typedef uint64_t EFI_LBA;
 
 #define EFI_SUCCESS 0ULL
+#define EFI_LOAD_ERROR 0x8000000000000001ULL
+#define EFI_INVALID_PARAMETER 0x8000000000000002ULL
+#define EFI_UNSUPPORTED 0x8000000000000003ULL
+#define EFI_BAD_BUFFER_SIZE 0x8000000000000004ULL
+#define EFI_BUFFER_TOO_SMALL 0x8000000000000005ULL
+#define EFI_NOT_FOUND 0x8000000000000014ULL
+#define EFI_ACCESS_DENIED 0x8000000000000015ULL
+#define EFI_SECURITY_VIOLATION 0x800000000000001aULL
+
+typedef struct {
+    uint32_t Data1;
+    uint16_t Data2;
+    uint16_t Data3;
+    uint8_t Data4[8];
+} EFI_GUID;
+
+#define EFI_GUID(a, b, c, d0, d1, d2, d3, d4, d5, d6, d7) \
+    { (a), (b), (c), { (d0), (d1), (d2), (d3), (d4), (d5), (d6), (d7) } }
+
+extern const EFI_GUID aegis_guid_loaded_image;
+extern const EFI_GUID aegis_guid_simple_file_system;
+extern const EFI_GUID aegis_guid_file_info;
 
 typedef struct EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL;
 
 struct EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL {
     EFI_STATUS (*Reset)(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This);
-    EFI_STATUS (*OutputString)(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This,
-                               const CHAR16 *String);
+    EFI_STATUS (*OutputString)(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This, const CHAR16 *String);
     void *TestString;
     void *QueryMode;
     void *SetMode;
@@ -36,7 +63,129 @@ typedef struct {
     uint32_t Reserved;
 } EFI_TABLE_HEADER;
 
-/* Layout from EDK2 MdePkg/Include/Uefi/UefiSpec.h (EFI_SYSTEM_TABLE). */
+typedef enum {
+    EfiReservedMemoryType,
+    EfiLoaderCode,
+    EfiLoaderData,
+    EfiBootServicesCode,
+    EfiBootServicesData,
+    EfiRuntimeServicesCode,
+    EfiRuntimeServicesData,
+    EfiConventionalMemory,
+    EfiUnusableMemory,
+    EfiACPIReclaimMemory,
+    EfiACPIMemoryNVS,
+    EfiMemoryMappedIO,
+    EfiMemoryMappedIOPortSpace,
+    EfiPalCode,
+    EfiPersistentMemory,
+    EfiUnacceptedMemoryType,
+    EfiMaxMemoryType
+} EFI_MEMORY_TYPE;
+
+typedef struct {
+    uint32_t Type;
+    EFI_PHYSICAL_ADDRESS PhysicalStart;
+    EFI_VIRTUAL_ADDRESS VirtualStart;
+    uint64_t NumberOfPages;
+    uint64_t Attribute;
+} EFI_MEMORY_DESCRIPTOR;
+
+/* EDK2 MdePkg/Include/Protocol/LoadedImage.h layout. */
+typedef struct {
+    uint32_t Revision;
+    EFI_HANDLE ParentHandle;
+    void *SystemTable;
+    EFI_HANDLE DeviceHandle;
+    void *FilePath;
+    void *LoadOptions;
+    uint32_t LoadOptionsSize;
+    void *ImageBase;
+    uint64_t ImageSize;
+    uint32_t ImageCodeType;
+    uint32_t ImageDataType;
+    void *Unload;
+} EFI_LOADED_IMAGE_PROTOCOL;
+
+/* Simplified EFI_FILE_PROTOCOL: only the prefix needed for Open/Read/Close. */
+typedef struct EFI_FILE_PROTOCOL EFI_FILE_PROTOCOL;
+struct EFI_FILE_PROTOCOL {
+    uint64_t Revision;
+    EFI_STATUS (*Open)(EFI_FILE_PROTOCOL *This, EFI_FILE_PROTOCOL **NewHandle,
+                       CHAR16 *FileName, uint64_t OpenMode, uint64_t Attributes);
+    EFI_STATUS (*Close)(EFI_FILE_PROTOCOL *This);
+    EFI_STATUS (*Delete)(EFI_FILE_PROTOCOL *This);
+    EFI_STATUS (*Read)(EFI_FILE_PROTOCOL *This, uint64_t *BufferSize, void *Buffer);
+    EFI_STATUS (*Write)(EFI_FILE_PROTOCOL *This, uint64_t *BufferSize, void *Buffer);
+    EFI_STATUS (*GetPosition)(EFI_FILE_PROTOCOL *This, uint64_t *Position);
+    EFI_STATUS (*SetPosition)(EFI_FILE_PROTOCOL *This, uint64_t Position);
+    EFI_STATUS (*GetInfo)(EFI_FILE_PROTOCOL *This, const EFI_GUID *InformationType,
+                          uint64_t *BufferSize, void *Buffer);
+};
+
+typedef struct {
+    uint64_t Revision;
+    EFI_STATUS (*OpenVolume)(void *This, EFI_FILE_PROTOCOL **Root);
+} EFI_SIMPLE_FILE_SYSTEM_PROTOCOL;
+
+/* Prefix of EFI_BOOT_SERVICES through CreateEventEx, matching EDK2 order. */
+typedef EFI_STATUS (*EFI_LOCATE_HANDLE_BUFFER)(uint32_t SearchType,
+                                               const EFI_GUID *Protocol,
+                                               void *SearchKey,
+                                               uint64_t *NoHandles,
+                                               EFI_HANDLE **Buffer);
+
+typedef struct {
+    EFI_TABLE_HEADER Hdr;
+    void *RaiseTPL;
+    void *RestoreTPL;
+    EFI_STATUS (*AllocatePages)(uint32_t Type, EFI_MEMORY_TYPE MemoryType,
+                                uint64_t Pages, EFI_PHYSICAL_ADDRESS *Memory);
+    EFI_STATUS (*FreePages)(EFI_PHYSICAL_ADDRESS Memory, uint64_t Pages);
+    EFI_STATUS (*GetMemoryMap)(uint64_t *MemoryMapSize, EFI_MEMORY_DESCRIPTOR *MemoryMap,
+                               uint64_t *MapKey, uint64_t *DescriptorSize,
+                               uint32_t *DescriptorVersion);
+    EFI_STATUS (*AllocatePool)(EFI_MEMORY_TYPE PoolType, uint64_t Size, void **Buffer);
+    EFI_STATUS (*FreePool)(void *Buffer);
+    void *CreateEvent;
+    void *SetTimer;
+    void *WaitForEvent;
+    void *SignalEvent;
+    void *CloseEvent;
+    void *CheckEvent;
+    void *InstallProtocolInterface;
+    void *ReinstallProtocolInterface;
+    void *UninstallProtocolInterface;
+    EFI_STATUS (*HandleProtocol)(EFI_HANDLE Handle, const EFI_GUID *Protocol, void **Interface);
+    void *Reserved;
+    void *RegisterProtocolNotify;
+    void *LocateHandle;
+    void *LocateDevicePath;
+    void *InstallConfigurationTable;
+    void *LoadImage;
+    void *StartImage;
+    void *Exit;
+    void *UnloadImage;
+    EFI_STATUS (*ExitBootServices)(EFI_HANDLE ImageHandle, uint64_t MapKey);
+    void *GetNextMonotonicCount;
+    void *Stall;
+    void *SetWatchdogTimer;
+    void *ConnectController;
+    void *DisconnectController;
+    void *OpenProtocol;
+    void *CloseProtocol;
+    void *OpenProtocolInformation;
+    void *ProtocolsPerHandle;
+    void *LocateHandleBuffer;
+    EFI_STATUS (*LocateProtocol)(const EFI_GUID *Protocol, void *Registration, void **Interface);
+    void *InstallMultipleProtocolInterfaces;
+    void *UninstallMultipleProtocolInterfaces;
+    void *CalculateCrc32;
+    void *CopyMem;
+    void *SetMem;
+    void *CreateEventEx;
+} EFI_BOOT_SERVICES;
+
 typedef struct {
     EFI_TABLE_HEADER Hdr;
     CHAR16 *FirmwareVendor;
@@ -48,16 +197,31 @@ typedef struct {
     EFI_HANDLE StandardErrorHandle;
     EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *StdErr;
     void *RuntimeServices;
-    void *BootServices;
+    EFI_BOOT_SERVICES *BootServices;
     uint64_t NumberOfTableEntries;
     void *ConfigurationTable;
 } EFI_SYSTEM_TABLE;
 
-/* Implemented in V (src/main.v). Microsoft x64 / AAPCS64 both pass the first
- * two arguments in registers, so uint64 return + two pointers is ABI-safe. */
+/* V entry point (src/main.v). */
 uint64_t aegis_main(void *image_handle, EFI_SYSTEM_TABLE *system_table);
 
-/* Provided by the C entry shim for V. */
+/* C entry shim helpers callable from V. */
 void aegis_puts_ascii(uint8_t *text, uint64_t length);
+uint64_t aegis_boot_alloc_pages(uint64_t pages);
+uint64_t aegis_boot_alloc_pool(uint64_t bytes);
+uint64_t aegis_boot_get_memmap(uint64_t *size, void *map, uint64_t *map_key,
+                              uint64_t *desc_size, uint32_t *desc_version);
+uint64_t aegis_boot_exit(uint64_t map_key);
+uint64_t aegis_boot_read_file(char *ascii_path, uint64_t *size);
+uint32_t aegis_bsp_lapic_id(void);
+void aegis_handoff_x86_64(uint64_t entry, uint64_t cr3, uint64_t gdt_desc);
+uint64_t aegis_gdt_descriptor(void);
+void aegis_enter_kernel_hhdm(uint64_t entry, uint64_t cr3, uint64_t hhdm);
+void aegis_quiesce_interrupts(void);
+uint64_t aegis_read64(uint64_t addr);
+void aegis_write64(uint64_t addr, uint64_t value);
+void aegis_copy(uint64_t dest, uint64_t src, uint64_t len);
+void aegis_zero(uint64_t dest, uint64_t len);
+void aegis_fail(uint64_t code, uint64_t value);
 
 #endif
