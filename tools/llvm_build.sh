@@ -39,6 +39,11 @@ clang -target x86_64-pc-windows-msvc $CFLAGS -c tests/addon.c -o build/addon_x64
 lld-link -flavor link /subsystem:efi_application /entry:EfiMain /opt:ref \
     /machine:x64 /out:build/ADDON.EFI build/addon_x64.o
 
+# Signed graphical menu addon (first UX consumer of the addon ABI).
+clang -target x86_64-pc-windows-msvc $CFLAGS -c tests/menu_addon.c -o build/menu_addon_x64.o
+lld-link -flavor link /subsystem:efi_application /entry:EfiMain /opt:ref \
+    /machine:x64 /out:build/MENU.EFI build/menu_addon_x64.o
+
 # Minimal AArch64 Limine fixture kernel for handoff validation.
 clang -target aarch64-none-elf -ffreestanding -nostdlib -c tests/aarch64_kernel.S \
     -o build/a64_kernel.o

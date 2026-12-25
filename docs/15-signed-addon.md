@@ -35,3 +35,13 @@ asserts `SIGNED_ADDON_PASS` (`ADDON OK` + `CHAINLOAD OK`). A single-byte
 tamper of the addon PE must fail with `0x49` (`SIGNED_ADDON_TAMPER_PASS`).
 `src/core/manifest_test.v` covers the addon digest layout, authentication,
 truncation, and single-byte tamper property.
+
+## Graphical menu consumer
+
+`tests/menu_addon.c` → `build/MENU.EFI` is the first UX consumer of this ABI:
+it draws a 5x7 bitmap-font menu directly into the GOP framebuffer using
+`aegis_addon_api` geometry, reads `'1'`/`'2'` from UEFI ConIn (default slot 0 =
+kernel), and returns the choice via `select_payload`. `tools/menu_addon_test.sh`
+pins its signed digest in the manifest with `flags=4` (addon only, no
+chainload), boots under Secure Boot, and asserts `MENU_ADDON_PASS`
+(`MENU OK` + `CMDLINE:aegis.test=1` + `FB_OK` + `REV6_OK`).
