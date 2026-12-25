@@ -17,6 +17,8 @@ const EFI_GUID aegis_guid_tcg2 =
     EFI_GUID(0x607F766C, 0x7455, 0x42BE, 0x93, 0x0B, 0xE4, 0xD7, 0x6D, 0xB2, 0x72, 0x0F);
 const EFI_GUID aegis_guid_gop =
     EFI_GUID(0x9042A9DE, 0x23DC, 0x4A38, 0x96, 0xFB, 0x7A, 0xDE, 0xD0, 0x80, 0x51, 0x6A);
+const EFI_GUID aegis_guid_addon_api =
+    EFI_GUID(0x3A9D4F16, 0xB7E2, 0x4C81, 0x9A, 0x35, 0x6F, 0x1D, 0x2E, 0x8B, 0x44, 0xA7);
 
 static EFI_HANDLE g_image_handle;
 static EFI_SYSTEM_TABLE *g_system_table;
@@ -320,6 +322,71 @@ uint64_t aegis_boot_chainload(char *ascii_path) {
     uint64_t exit_size = 0;
     void *exit_data = 0;
     return (uint64_t)g_bs->StartImage(image, &exit_size, &exit_data);
+}
+
+static aegis_addon_api g_addon_api;
+static uint64_t g_addon_slot = 0;
+
+static uint64_t aegis_addon_select_payload(uint64_t slot) {
+    if (slot > 1) {
+        return EFI_INVALID_PARAMETER;
+    }
+    g_addon_slot = slot;
+    return EFI_SUCCESS;
+}
+
+static void aegis_addon_puts(const char *text, uint64_t length) {
+    aegis_puts_ascii((uint8_t *)(uintptr_t)text, length);
+}
+
+/* Start a manifest-pinned, firmware-verified addon PE. LoadImage delegates
+ * Authenticode checks to Secure Boot; the addon receives the narrow versioned
+ * API via LocateProtocol and returns a policy-approved payload slot. */
+uint64_t aegis_addon_run(uint64_t image_addr, uint64_t image_size,
+                         uint64_t hhdm_offset, uint64_t authenticated,
+                         uint64_t fb_base, uint32_t fb_width,
+                         uint32_t fb_height, uint32_t fb_pitch, uint16_t fb_bpp,
+                         uint64_t *out_slot) {
+    if (out_slot != 0) {
+        *out_slot = 0;
+    }
+    if (g_bs == 0 || g_bs->LoadImage == 0 || g_bs->StartImage == 0 ||
+        g_bs->InstallProtocolInterface == 0 || g_bs->UninstallProtocolInterface == 0 ||
+        g_bs->LocateProtocol == 0 || image_addr == 0 || image_size == 0) {
+        return EFI_UNSUPPORTED;
+    }
+    g_addon_slot = 0;
+    g_addon_api.revision = 1;
+    g_addon_api.hhdm_offset = hhdm_offset;
+    g_addon_api.authenticated = authenticated;
+    g_addon_api.fb_base = fb_base;
+    g_addon_api.fb_width = fb_width;
+    g_addon_api.fb_height = fb_height;
+    g_addon_api.fb_pitch = fb_pitch;
+    g_addon_api.fb_bpp = fb_bpp;
+    g_addon_api.reserved = 0;
+    g_addon_api.select_payload = aegis_addon_select_payload;
+    g_addon_api.puts_ascii = aegis_addon_puts;
+
+    EFI_HANDLE parent = g_image_handle;
+    EFI_STATUS st = g_bs->InstallProtocolInterface(&parent,
+        (EFI_GUID *)&aegis_guid_addon_api, 0 /* EFI_NATIVE_INTERFACE */, &g_addon_api);
+    if (st != EFI_SUCCESS) {
+        return (uint64_t)st;
+    }
+    EFI_HANDLE addon_image = 0;
+    st = g_bs->LoadImage(0 /* BootPolicy = false */, parent, 0,
+                         (void *)(uintptr_t)image_addr, image_size, &addon_image);
+    if (st == EFI_SUCCESS) {
+        uint64_t exit_size = 0;
+        void *exit_data = 0;
+        st = g_bs->StartImage(addon_image, &exit_size, &exit_data);
+    }
+    g_bs->UninstallProtocolInterface(parent, (EFI_GUID *)&aegis_guid_addon_api, &g_addon_api);
+    if (out_slot != 0) {
+        *out_slot = g_addon_slot;
+    }
+    return (uint64_t)st;
 }
 
 /* --- x86_64 Limine GDT and handoff ----------------------------------------- */

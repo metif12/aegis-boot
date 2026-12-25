@@ -61,6 +61,9 @@ jobs:
       - name: Full Secure Boot PKI test
         run: bash tools/secureboot_swtpm_test.sh
 
+      - name: Signed addon ABI test
+        run: bash tools/signed_addon_test.sh
+
       - name: AArch64 handoff test
         run: |
           v run tools/sign.v --kernel build/a64_kernel.elf --out build --version 2

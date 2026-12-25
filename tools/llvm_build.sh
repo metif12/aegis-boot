@@ -34,6 +34,11 @@ clang -target x86_64-pc-windows-msvc $CFLAGS -c tests/chain_target.c -o build/ch
 lld-link -flavor link /subsystem:efi_application /entry:EfiMain /opt:ref \
     /machine:x64 /out:build/CHAIN.EFI build/chain_target_x64.o
 
+# Test-only signed addon PE (verified by manifest digest + firmware LoadImage).
+clang -target x86_64-pc-windows-msvc $CFLAGS -c tests/addon.c -o build/addon_x64.o
+lld-link -flavor link /subsystem:efi_application /entry:EfiMain /opt:ref \
+    /machine:x64 /out:build/ADDON.EFI build/addon_x64.o
+
 # Minimal AArch64 Limine fixture kernel for handoff validation.
 clang -target aarch64-none-elf -ffreestanding -nostdlib -c tests/aarch64_kernel.S \
     -o build/a64_kernel.o

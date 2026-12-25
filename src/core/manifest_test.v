@@ -106,3 +106,45 @@ fn test_manifest_single_byte_tamper_property() {
 		}
 	}
 }
+
+fn test_manifest_addon_digest() {
+	mut buf := []u8{len: int(manifest_size) + 7 + int(addon_digest_size)}
+	buf[0] = `A`
+	buf[1] = `E`
+	buf[2] = `G`
+	buf[3] = `A`
+	buf[4] = `M`
+	buf[5] = `F`
+	buf[6] = `T`
+	buf[7] = `1`
+	buf[8] = 1
+	buf[12] = u8(manifest_flag_allow_addon)
+	buf[16] = 96
+	buf[32] = 1
+	buf[40] = 0x34
+	buf[48] = 0xaa
+	buf[80] = 9
+	buf[88] = 7
+	for i := 0; i < 7; i++ {
+		buf[96 + i] = `c` + u8(i)
+	}
+	for i := 0; i < 32; i++ {
+		buf[103 + i] = u8(i + 1)
+	}
+	mut m := Manifest{}
+	assert parse_manifest(unsafe { &buf[0] }, u64(buf.len), mut &m)
+	assert m.flags == manifest_flag_allow_addon
+	assert m.addon_digest[0] == 1
+	assert m.addon_digest[31] == 32
+	mut expected := [32]u8{}
+	assert sha256_sum(unsafe { &buf[0] }, u64(buf.len), &expected)
+	assert sha256_eq(&m.digest, &expected)
+	// Missing or truncated addon digest is rejected.
+	assert !parse_manifest(unsafe { &buf[0] }, manifest_size + 7, mut &m)
+	assert !parse_manifest(unsafe { &buf[0] }, u64(buf.len) - 1, mut &m)
+	// Tampering with the addon digest changes the enrolled digest.
+	buf[104] ^= 1
+	mut tampered := Manifest{}
+	assert parse_manifest(unsafe { &buf[0] }, u64(buf.len), mut &tampered)
+	assert !sha256_eq(&m.digest, &tampered.digest)
+}

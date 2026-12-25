@@ -50,7 +50,9 @@ addons, so they add breadth without enlarging the authenticated attack surface.
 - [x] P3: firmware-verified UEFI chainload with signed-manifest policy gate
 - [x] P3: developer-mode BLS/UKI discovery (`\EFI\Linux\*.efi`), BLS fixed-width
   boot-count assessment, GOP framebuffer + extended Limine rev 6 responses
-- [ ] P3: BLS Type #1 config/linux/initrd loader, Multiboot2, signed UX module
+- [x] P3: signed addon ABI (manifest-pinned digest, firmware Authenticode,
+  versioned payload-selection protocol)
+- [ ] P3: BLS Type #1 config/linux/initrd loader, Multiboot2, graphical addon menu
 - [x] P4: deterministic host parser fuzz corpus + manifest tamper property
 - [x] P4: reproducible GitHub Actions CI (pinned V 0.5.3 `weekly.2026.50`,
   dual-arch PE link, all QEMU/OVMF and Secure Boot gates)

@@ -42,6 +42,7 @@ extern const EFI_GUID aegis_guid_file_info;
 extern const EFI_GUID aegis_guid_global_variable;
 extern const EFI_GUID aegis_guid_tcg2;
 extern const EFI_GUID aegis_guid_gop;
+extern const EFI_GUID aegis_guid_addon_api;
 
 typedef struct {
     uint64_t Signature;
@@ -220,6 +221,13 @@ typedef EFI_STATUS (*EFI_LOCATE_HANDLE_BUFFER)(uint32_t SearchType,
                                                uint64_t *NoHandles,
                                                EFI_HANDLE **Buffer);
 
+typedef EFI_STATUS (*EFI_INSTALL_PROTOCOL_INTERFACE)(EFI_HANDLE *Handle,
+                                                     const EFI_GUID *Protocol,
+                                                     uint32_t InterfaceType, void *Interface);
+typedef EFI_STATUS (*EFI_UNINSTALL_PROTOCOL_INTERFACE)(EFI_HANDLE Handle,
+                                                       const EFI_GUID *Protocol,
+                                                       void *Interface);
+
 typedef EFI_STATUS (*EFI_IMAGE_LOAD)(BOOLEAN BootPolicy, EFI_HANDLE ParentImageHandle,
                                      void *DevicePath, void *SourceBuffer,
                                      uint64_t SourceSize, EFI_HANDLE *ImageHandle);
@@ -244,9 +252,9 @@ typedef struct {
     void *SignalEvent;
     void *CloseEvent;
     void *CheckEvent;
-    void *InstallProtocolInterface;
+    EFI_INSTALL_PROTOCOL_INTERFACE InstallProtocolInterface;
     void *ReinstallProtocolInterface;
-    void *UninstallProtocolInterface;
+    EFI_UNINSTALL_PROTOCOL_INTERFACE UninstallProtocolInterface;
     EFI_STATUS (*HandleProtocol)(EFI_HANDLE Handle, const EFI_GUID *Protocol, void **Interface);
     void *Reserved;
     void *RegisterProtocolNotify;
@@ -320,6 +328,28 @@ void aegis_enter_kernel_hhdm(uint64_t entry, uint64_t cr3, uint64_t hhdm,
 void aegis_smp_start_aps(uint64_t cr3, uint64_t ap_stack_base, uint64_t stack_size,
                          const uint64_t *info_goto_ptrs, const uint32_t *apic_ids,
                          uint64_t ap_count);
+/* Versioned narrow API exposed to signed addons via UEFI LocateProtocol.
+ * Addons cannot call arbitrary Layer 0 internals or parse untrusted text in
+ * the authenticated path; they can only choose among policy-approved slots. */
+typedef struct {
+    uint64_t revision;
+    uint64_t hhdm_offset;
+    uint64_t authenticated;
+    uint64_t fb_base;
+    uint32_t fb_width;
+    uint32_t fb_height;
+    uint32_t fb_pitch;
+    uint16_t fb_bpp;
+    uint16_t reserved;
+    uint64_t (*select_payload)(uint64_t slot);
+    void (*puts_ascii)(const char *text, uint64_t length);
+} aegis_addon_api;
+
+uint64_t aegis_addon_run(uint64_t image_addr, uint64_t image_size,
+                         uint64_t hhdm_offset, uint64_t authenticated,
+                         uint64_t fb_base, uint32_t fb_width,
+                         uint32_t fb_height, uint32_t fb_pitch, uint16_t fb_bpp,
+                         uint64_t *out_slot);
 void aegis_smp_start_aps_a64(uint64_t root, uint64_t ap_stack_base,
                              uint64_t stack_size, const uint64_t *info_goto_ptrs,
                              const uint32_t *mpidrs, uint64_t ap_count,

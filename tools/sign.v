@@ -62,10 +62,13 @@ fn main() {
 	mut boot_version := u64(1)
 	mut flags := u32(0)
 	mut cmdline := ''
+	mut addon_path := ''
 	for i := 0; i < os.args.len; i++ {
 		a := os.args[i]
 		if a == '--kernel' && i + 1 < os.args.len {
 			kernel_path = os.args[i + 1]
+		} else if a == '--addon' && i + 1 < os.args.len {
+			addon_path = os.args[i + 1]
 		} else if a == '--out' && i + 1 < os.args.len {
 			out_dir = os.args[i + 1]
 		} else if a == '--version' && i + 1 < os.args.len {
@@ -95,6 +98,9 @@ fn main() {
 	m[5] = `F`
 	m[6] = `T`
 	m[7] = `1`
+	if addon_path.len > 0 {
+		flags |= 4 // manifest_flag_allow_addon
+	}
 	le32(mut m, 8, 1) // version
 	le32(mut m, 12, flags)
 	le64(mut m, 16, 96) // total_len
@@ -108,6 +114,14 @@ fn main() {
 	le32(mut m, 88, u32(cmdline.len + 1)) // cmdline_len includes NUL terminator
 	m << cmdline.bytes()
 	m << u8(0)
+	if addon_path.len > 0 {
+		addon_hex := sha256_file(addon_path) or { panic(err.msg()) }
+		ad := hex_to_bytes(addon_hex) or { panic(err.msg()) }
+		for i := 0; i < 32; i++ {
+			m << ad[i]
+		}
+		println('addon: ${addon_path}, sha256 ${addon_hex}')
+	}
 
 	os.mkdir_all(out_dir)!
 	mft_path := os.join_path(out_dir, 'aegis.mft')

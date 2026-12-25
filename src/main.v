@@ -24,6 +24,7 @@ fn C.aegis_bsp_lapic_id() u32
 fn C.aegis_vheap_init(base u64, size u64)
 fn C.aegis_boot_chainload(path &u8) u64
 fn C.aegis_secure_boot_active() int
+fn C.aegis_addon_run(image_addr u64, image_size u64, hhdm_offset u64, authenticated u64, fb_base u64, fb_width u32, fb_height u32, fb_pitch u32, fb_bpp u16, out_slot &u64) u64
 fn C.aegis_tpm_measure(pcr u32, data_addr u64, data_len u64, description &u8) u64
 fn C.aegis_find_config_table(guid &u8) u64
 fn C.aegis_boot_unix_time() i64
@@ -79,6 +80,29 @@ const chain_path = [
 	u8(73),
 	u8(0),
 ]! // "\EFI\AEGIS\CHAIN.EFI\0"
+const addon_path = [
+	u8(92),
+	u8(69),
+	u8(70),
+	u8(73),
+	u8(92),
+	u8(65),
+	u8(69),
+	u8(71),
+	u8(73),
+	u8(83),
+	u8(92),
+	u8(65),
+	u8(68),
+	u8(68),
+	u8(79),
+	u8(78),
+	u8(46),
+	u8(69),
+	u8(70),
+	u8(73),
+	u8(0),
+]! // "\EFI\AEGIS\ADDON.EFI\0"
 const uki_dir_path = [u8(92), u8(69), u8(70), u8(73), u8(92), u8(76), u8(105), u8(110), u8(117),
 	u8(120), u8(92), u8(0)]! // "\EFI\Linux\0"
 const bls_dir_path = [
@@ -660,10 +684,50 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 		puts(unsafe { &msg_auth[0] }, 11)
 	}
 
+	// Query GOP early so signed addons receive framebuffer geometry and the
+	// framebuffer can be mapped write-combining (PAT5=WC) in both windows.
+	mut fb_base := u64(0)
+	mut fb_size := u64(0)
+	mut fb_width := u32(0)
+	mut fb_height := u32(0)
+	mut fb_pitch := u32(0)
+	mut fb_bpp := u16(0)
+	mut fb_masks := [6]u8{}
+	fb_ok := C.aegis_gop_framebuffer(&fb_base, &fb_size, &fb_width, &fb_height,
+		&fb_pitch, &fb_bpp, unsafe { &fb_masks[0] })
+
+	// Authenticated addon path: the signed manifest pins the addon PE SHA-256,
+	// and LoadImage/StartImage delegate Authenticode verification to firmware.
+	// The addon receives only the narrow versioned API (payload slot selection).
+	mut selected_slot := u64(0)
+	if authenticated && (manifest.flags & core.manifest_flag_allow_addon) != 0 {
+		mut addon_size := u64(0)
+		addon_addr := C.aegis_boot_read_file(unsafe { &addon_path[0] }, &addon_size)
+		if addon_addr == 0 || addon_size == 0 {
+			C.aegis_fail(0x48, 0)
+		}
+		mut addon_hash := [32]u8{}
+		if !core.sha256_sum(unsafe { &u8(addon_addr) }, addon_size, &addon_hash)
+			|| !core.sha256_eq(&addon_hash, &manifest.addon_digest) {
+			C.aegis_fail(0x49, addon_size)
+		}
+		mut slot := u64(0)
+		addon_st := C.aegis_addon_run(addon_addr, addon_size, hhdm_offset, 1,
+			fb_base, fb_width, fb_height, fb_pitch, fb_bpp, &slot)
+		if addon_st != 0 {
+			C.aegis_fail(0x4a, addon_st)
+		}
+		selected_slot = slot
+	}
+
 	// Optional firmware-verified chainload for other OSes (BLS/chainload path).
 	// In authenticated mode it is permitted only by signed manifest policy;
 	// LoadImage/StartImage delegate Authenticode verification to the firmware.
-	if !authenticated || (manifest.flags & core.manifest_flag_allow_chainload) != 0 {
+	mut chainload_allowed := !authenticated || (manifest.flags & core.manifest_flag_allow_chainload) != 0
+	if authenticated && selected_slot > 0 {
+		chainload_allowed = chainload_allowed && selected_slot == 1
+	}
+	if chainload_allowed {
 		mut chain_st := C.aegis_boot_chainload(unsafe { &chain_path[0] })
 		if chain_st == 0 {
 			wait_forever()
@@ -881,18 +945,6 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 			ram_end = end
 		}
 	}
-
-	// Query GOP before page-table construction so the framebuffer can be
-	// mapped write-combining (PAT5=WC) in the identity and HHDM windows.
-	mut fb_base := u64(0)
-	mut fb_size := u64(0)
-	mut fb_width := u32(0)
-	mut fb_height := u32(0)
-	mut fb_pitch := u32(0)
-	mut fb_bpp := u16(0)
-	mut fb_masks := [6]u8{}
-	fb_ok := C.aegis_gop_framebuffer(&fb_base, &fb_size, &fb_width, &fb_height,
-		&fb_pitch, &fb_bpp, unsafe { &fb_masks[0] })
 
 	// 5. Build page tables: kernel higher-half, HHDM, identity map.
 	g_pt_base = alloc_pages(max_pt_pages)
