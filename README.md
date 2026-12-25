@@ -58,7 +58,8 @@ addons, so they add breadth without enlarging the authenticated attack surface.
 - [x] P4: deterministic host parser fuzz corpus + manifest tamper property
 - [x] P4: reproducible GitHub Actions CI (pinned V 0.5.3 `weekly.2026.50`,
   dual-arch PE link, all QEMU/OVMF and Secure Boot gates)
-- [ ] P4: CI fuzzing (ASan/UBSan), signed addon ABI, extra filesystems
+- [x] P4: CI fuzzing with ASan + UBSan (`ASAN_UBSAN_FUZZ_PASS`)
+- [ ] P4: extra filesystems
 
 ## Build
 
