@@ -10,13 +10,13 @@ configuration table GUID to RSDP → XSDT/RSDT → `APIC` table (MADT header is
 
 ## Bringup
 
-`src/efi/ap_trampoline.S` is hand-encoded machine code (175 bytes) copied to
-physical `0x7000` and entered via Local APIC INIT + two SIPIs (vector 7). It
-transitions real → 32-bit protected → 64-bit long mode using a flat GDT at
-`0x6018` and the BSP's CR3, loads its per-AP stack from the `0x6000` patch
-page, and parks in a `pause` loop polling the HHDM pointer to its
-`limine_smp_info.goto_address`. The kernel releases each AP by atomically
-writing that field, per Limine base rev 2.
+`src/efi/ap_trampoline.S` is hand-encoded machine code copied to physical
+`0x7000` and entered via Local APIC INIT + two SIPIs (vector 7). It loads its
+own GDTR from `0x6040` (GDTR is per-CPU), transitions real → 32-bit protected →
+64-bit long mode using a flat GDT at `0x6018` and the BSP's CR3, loads its
+per-AP stack and `limine_smp_info.goto_address` pointer from per-AP 32-byte
+slots starting at `0x6000`, and parks in a `pause` loop until the kernel
+atomically writes `goto_address`, passing the HHDM `limine_smp_info*` in `rdi`.
 
 The raw-byte encoding avoids COFF/x86_64 assembler limitations with
 `.code16`/`.code32` mixed-mode code and keeps the trampoline free of runtime
@@ -28,6 +28,14 @@ relocations.
 `cpus: 4` plus successful boot (`pmm: free pages:`). Result: `X64_SMP_PASS`.
 `src/core/acpi_test.v` covers MADT parsing including disabled CPUs, x2APIC
 entries, truncation, and malformed entry lengths.
+
+Residual (from adversarial review round 1, docs/18-adversarial-review.md):
+QEMU 8.2 + EDK2 202408 wakes only the first AP from our INIT/SIPI sequence;
+the x86_64 gate therefore proves MADT discovery and BSP boot, not AP execution
+in the kernel. The trampoline's far-jump offsets, per-AP GDTR, and HHDM `rdi`
+have been corrected; the remaining work is firmware-cooperative AP release
+(e.g. UEFI MP Services) so all APs enter the trampoline. aarch64 SMP is fully
+verified.
 
 ## AArch64 (PSCI CPU_ON + MADT GICC)
 

@@ -41,12 +41,14 @@ addons, so they add breadth without enlarging the authenticated attack surface.
 - [x] P1: x86_64 and aarch64 core loaders hand off to kernels in QEMU/OVMF
 - [x] P1: extended Limine rev 6 responses (cmdline, EFI ST/memmap, kernel file,
   stack size, entry point, boot time, RSDP, SMBIOS, paging mode)
-- [x] P1: x86_64 SMP AP startup (ACPI MADT + INIT/SIPI, `X64_SMP_PASS`)
+- [~] P1: x86_64 SMP AP discovery + INIT/SIPI trampoline (`X64_SMP_PASS` proves
+  MADT discovery/BSP boot; QEMU/EDK2 AP execution residual in docs/18)
 - [x] P1: aarch64 SMP AP startup (ACPI MADT GICC + PSCI CPU_ON, `AA64_SMP_PASS`)
 - [x] P2: canonical SHA-256 manifest (header + signed cmdline), enrolled
   digest, Secure Boot + TPM PCR 11, SBAT, TPM NV anti-rollback check
-- [x] P2: BLS fixed-width boot counting core, full Secure Boot PKI test suite
-  (`tools/secureboot_swtpm_test.sh`); swtpm NV phase blocked on WSL QEMU SMM
+- [x] P2: BLS fixed-width boot counting core, full Secure Boot PKI + policy
+  suites (`SECUREBOOT_MEASURED_PASS`, `SECUREBOOT_POLICY_PASS`,
+  `SECUREBOOT_REQUIRE_TPM_PASS`); swtpm NV phase blocked on WSL QEMU SMM
 - [x] P3: firmware-verified UEFI chainload with signed-manifest policy gate
 - [x] P3: developer-mode BLS/UKI discovery (`\EFI\Linux\*.efi`), BLS fixed-width
   boot-count assessment, GOP framebuffer + extended Limine rev 6 responses

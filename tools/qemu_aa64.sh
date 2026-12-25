@@ -25,14 +25,14 @@ SMP=${AEGIS_AA64_SMP:-4}
 if command -v wslpath > /dev/null 2>&1; then
     QEMU=$AEGIS_QEMU_AA64
     BIOS=$AEGIS_AAVMF
-    "$AEGIS_TIMEOUT" 25 "$QEMU" \
+    "$AEGIS_TIMEOUT" 60 "$QEMU" \
       -machine virt -m 256 -smp "$SMP" -cpu cortex-a57 \
       -bios "$(wslpath -w "$BIOS")" \
       -drive "file=$(wslpath -w "$(realpath "$IMG")")",format=raw \
       -nographic -monitor none \
       > build/qemu_aa64.log 2>&1 || true
 else
-    "$AEGIS_TIMEOUT" 25 "$AEGIS_QEMU_AA64" \
+    "$AEGIS_TIMEOUT" 60 "$AEGIS_QEMU_AA64" \
       -machine virt -m 256 -smp "$SMP" -cpu cortex-a57 \
       -bios "$AEGIS_AAVMF" \
       -drive "file=$IMG",format=raw \

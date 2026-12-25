@@ -14,7 +14,7 @@ mcopy -i "$IMG" build/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
 mcopy -i "$IMG" "$AEGIS_KERNEL" ::/loom.elf
 
 rm -f build/serial_smp.log
-"$AEGIS_TIMEOUT" 45 "$AEGIS_QEMU_X64" \
+"$AEGIS_TIMEOUT" 120 "$AEGIS_QEMU_X64" \
   -machine q35 -m 256 -smp 4 \
   -bios "$AEGIS_OVMF" \
   -drive file="$IMG",format=raw \

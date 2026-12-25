@@ -13,7 +13,7 @@ fn C.aegis_boot_read_optional(path &u8, size &u64) u64
 fn C.aegis_enum_dir(dir &u8, out_names &u8, name_cap u64, out_lens &u32, max_names u64) u64
 fn C.aegis_enter_kernel_hhdm(entry u64, cr3 u64, hhdm u64, stack_top u64)
 fn C.aegis_enter_mb2(entry u64, cr3 u64, stack_top u64, mbi_phys u64)
-fn C.aegis_smp_start_aps(cr3 u64, ap_stack_base u64, stack_size u64, info_goto_ptrs &u64, apic_ids &u32, ap_count u64)
+fn C.aegis_smp_start_aps(cr3 u64, ap_stack_base u64, stack_size u64, info_goto_ptrs &u64, apic_ids &u32, ap_count u64, hhdm_offset u64)
 fn C.aegis_smp_start_aps_a64(root u64, ap_stack_base u64, stack_size u64, info_goto_ptrs &u64, mpidrs &u32, ap_count u64, hhdm_offset u64)
 fn C.aegis_enter_kernel_a64(entry u64, root u64, stack_top u64)
 fn C.aegis_quiesce_interrupts()
@@ -476,7 +476,7 @@ fn segment_flags(segs &[max_segs]Seg, count u64, vaddr u64) u32 {
 			}
 		}
 	}
-	return core.pf_r | core.pf_w | core.pf_x
+	return 0 // unmapped virtual gap between PT_LOAD segments
 }
 
 fn emit_mem_entry(mut entries &[max_entries]MemEntry, mut count &u64, base u64, size u64, @type u64) {
@@ -780,6 +780,7 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 	// and LoadImage/StartImage delegate Authenticode verification to firmware.
 	// The addon receives only the narrow versioned API (payload slot selection).
 	mut selected_slot := u64(0)
+	mut addon_ran := false
 	if authenticated && (manifest.flags & core.manifest_flag_allow_addon) != 0 {
 		mut addon_size := u64(0)
 		addon_addr := C.aegis_boot_read_file(unsafe { &addon_path[0] }, &addon_size)
@@ -798,13 +799,14 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 			C.aegis_fail(0x4a, addon_st)
 		}
 		selected_slot = slot
+		addon_ran = true
 	}
 
 	// Optional firmware-verified chainload for other OSes (BLS/chainload path).
 	// In authenticated mode it is permitted only by signed manifest policy;
 	// LoadImage/StartImage delegate Authenticode verification to the firmware.
 	mut chainload_allowed := !authenticated || (manifest.flags & core.manifest_flag_allow_chainload) != 0
-	if authenticated && selected_slot > 0 {
+	if authenticated && addon_ran {
 		chainload_allowed = chainload_allowed && selected_slot == 1
 	}
 	if chainload_allowed {
@@ -890,10 +892,11 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 
 	// Measured boot: extend PCR 11 with manifest and kernel digests in canonical
 	// order (EV_IPL, UAPI.5/UAPI.7). Best-effort without a TPM unless policy requires it.
-	mut st_m := C.aegis_tpm_measure(11, u64(&manifest.digest[0]), 32, unsafe { &desc_manifest[0] })
-	mut st_k := C.aegis_tpm_measure(11, u64(&kd[0]), 32, unsafe { &desc_kernel[0] })
+	st_m := C.aegis_tpm_measure(11, u64(&manifest.digest[0]), 32, unsafe { &desc_manifest[0] })
+	st_k := C.aegis_tpm_measure(11, u64(&kd[0]), 32, unsafe { &desc_kernel[0] })
 	if authenticated && (manifest.flags & core.manifest_flag_require_tpm) != 0 {
-		if st_m == 3 || st_k == 3 || (st_m != 0 && st_m != 0x800000000000000a) || (st_k != 0 && st_k != 0x800000000000000a) {
+		// Fail closed unless both PCR 11 extensions succeeded (EFI_SUCCESS).
+		if st_m != 0 || st_k != 0 {
 			C.aegis_fail(0x45, st_m)
 		}
 	}
@@ -975,9 +978,9 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 			C.aegis_fail(0x19, d.off)
 		}
 		if d.kind == core.req_stack_size {
-			requested_stack_size = C.aegis_read64(req_phys + 32)
+			requested_stack_size = C.aegis_read64(req_phys + 48)
 		} else if d.kind == core.req_entry_point {
-			override := C.aegis_read64(req_phys + 32)
+			override := C.aegis_read64(req_phys + 48)
 			if override >= min_vaddr && override < max_vaddr {
 				handoff_entry = override
 			}
@@ -1054,7 +1057,11 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 		for vaddr < kernel_virt_end {
 			phys := kbase + (vaddr - kernel_vbase)
 			flags := segment_flags(&segs, seg_count, vaddr)
-			map_4k(pt_root, vaddr, phys, (flags & core.pf_w) != 0, (flags & core.pf_x) != 0)
+			if flags != 0 {
+				writable := (flags & core.pf_w) != 0
+				executable := (flags & core.pf_x) != 0 && !writable // W^X
+				map_4k(pt_root, vaddr, phys, writable, executable)
+			}
 			vaddr += page_size
 		}
 	}
@@ -1177,7 +1184,8 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 	C.aegis_write64(efi_memmap_resp, 0)
 
 	kfile_resp := alloc_pool(16)
-	kfile := alloc_pool(96) // struct limine_file
+	kfile := alloc_pool(112) // struct limine_file (112 bytes incl. three UUIDs)
+	C.aegis_zero(kfile, 112)
 	C.aegis_write64(kfile_resp, 0)
 	C.aegis_write64(kfile_resp + 8, kfile + hhdm_offset)
 	C.aegis_write64(kfile + 8, kbase + hhdm_offset)
@@ -1224,16 +1232,15 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 	C.aegis_write64(fb_resp + 16, fb_ptrs + hhdm_offset)
 	C.aegis_write64(fb_ptrs, fb + hhdm_offset)
 	if fb_ok == 1 {
-		C.aegis_write64(fb, 0)
-		C.aegis_write64(fb + 8, fb_base + hhdm_offset)
-		C.aegis_write64(fb + 16, u64(fb_width))
-		C.aegis_write64(fb + 24, u64(fb_height))
-		C.aegis_write64(fb + 32, u64(fb_pitch))
-		mut packed := u64(fb_bpp) | u64(1) << 16 // bpp @40, memory_model=RGB @42
-		for i := 0; i < 6; i++ {
-			packed |= u64(unsafe { fb_masks[i] }) << u64(24 + i * 8)
-		}
-		C.aegis_write64(fb + 40, packed)
+		// struct limine_framebuffer: address@0, width@8, height@16, pitch@24,
+		// bpp@32(u16), memory_model@34(RGB=1), masks@35..40, edid_size@48,
+		// edid@56, mode_count@64, modes@72.
+		C.aegis_write64(fb, fb_base + hhdm_offset)
+		C.aegis_write64(fb + 8, u64(fb_width))
+		C.aegis_write64(fb + 16, u64(fb_height))
+		C.aegis_write64(fb + 24, u64(fb_pitch))
+		C.aegis_write64(fb + 32, u64(fb_bpp) | u64(1) << 16)
+		C.aegis_copy(fb + 35, u64(&fb_masks[0]), 6) // red/green/blue size+shift
 		C.aegis_write64(fb + 48, 0) // edid_size
 		C.aegis_write64(fb + 56, 0) // edid
 		C.aegis_write64(fb + 64, 0) // mode_count
@@ -1325,7 +1332,7 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 	} $else {
 		if ap_count > 0 {
 			C.aegis_smp_start_aps(pt_root, stack_base, requested_stack_size,
-				unsafe { &info_goto_ptrs[0] }, unsafe { &apic_ids[0] }, ap_count)
+				unsafe { &info_goto_ptrs[0] }, unsafe { &apic_ids[0] }, ap_count, hhdm_offset)
 		}
 	}
 

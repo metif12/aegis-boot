@@ -6,6 +6,7 @@ source "$(dirname "$0")/env.sh"
 cd "$AEGIS_ROOT"
 
 CFLAGS="-std=c11 -O2 -ffreestanding -fno-builtin -fno-stack-protector -nostdlibinc \
+-include src/efi/v_runtime.h \
 -isystem src/efi/include -fno-strict-aliasing -fwrapv -ffunction-sections -fdata-sections \
 -Wall -Wextra -Wno-unused-function -Wno-unused-parameter \
 -Wno-incompatible-pointer-types-discards-qualifiers"
@@ -58,6 +59,7 @@ ld.lld -T tests/limine_probe.ld -o build/limine_probe.elf build/limine_probe.o
 clang -target x86_64-none-elf -ffreestanding -nostdlib -c tests/mb2_kernel.S \
     -o build/mb2_kernel.o
 ld.lld -T tests/mb2_kernel.ld -o build/mb2_kernel.elf build/mb2_kernel.o
+
 
 for out in BOOTX64.EFI BOOTAA64.EFI; do
     echo "=== $out ==="

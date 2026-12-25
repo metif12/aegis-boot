@@ -6,7 +6,7 @@
  *   +16 mair_el1
  *   +24 sctlr_el1 bits to set
  *   +32 sctlr_el1 bits to clear (WXN)
- *   +40 physical address of limine_smp_info.goto_address
+ *   +40 HHDM address of limine_smp_info.goto_address
  *   +48 HHDM virtual address of limine_smp_info
  *   +56 dedicated AP stack top (physical, identity-mapped)
  */

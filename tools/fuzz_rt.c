@@ -27,3 +27,7 @@ void *memdup(const void *src, size_t len) {
     }
     return dst;
 }
+
+void *memdup_noscan(const void *src, size_t len) {
+    return memdup(src, len);
+}

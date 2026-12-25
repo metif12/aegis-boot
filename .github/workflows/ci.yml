@@ -41,14 +41,14 @@ jobs:
           sudo /tmp/v/v symlink
           v version
 
+      - name: Build first-consumer kernel (loom)
+        run: make -C loom kernel
+
       - name: Host parser tests and fuzz corpus
         run: v test src/core
 
       - name: ASan/UBSan parser fuzzing
         run: bash tools/fuzz_sanitizers.sh
-
-      - name: Build first-consumer kernel (loom)
-        run: make -C loom kernel
 
       - name: V codegen, UEFI PE link, P0 boot tests
         run: v run tools/build.v --test
@@ -64,6 +64,9 @@ jobs:
 
       - name: Full Secure Boot PKI test
         run: bash tools/secureboot_swtpm_test.sh
+
+      - name: Secure Boot variable policy test
+        run: bash tools/secureboot_policy_test.sh
 
       - name: Signed addon ABI test
         run: bash tools/signed_addon_test.sh

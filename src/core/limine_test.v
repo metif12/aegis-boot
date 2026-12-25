@@ -4,7 +4,11 @@ module core
 import os
 
 fn test_scan_limine_requests_lofi() {
-	path := '../loom/target/loom.elf'
+	path := if os.exists('loom/target/loom.elf') {
+		'loom/target/loom.elf'
+	} else {
+		'../loom/target/loom.elf'
+	}
 	if !os.exists(path) {
 		return
 	}

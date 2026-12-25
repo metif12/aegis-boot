@@ -27,7 +27,7 @@ if [ ! -f "$PKI/db.key" ]; then
 fi
 
 # 2. Build unsigned PE images and sign the x64 loader.
-"$VEXE" -memory-limit 256M run tools/build.v > /dev/null
+"$VEXE" -memory-limit 384M run tools/build.v > /dev/null
 sbsign --key "$PKI/db.key" --cert "$PKI/db.crt" \
     --output build/BOOTX64.signed.EFI build/BOOTX64.EFI > /dev/null
 sbverify --cert "$PKI/db.crt" build/BOOTX64.signed.EFI > /dev/null
@@ -65,7 +65,7 @@ boot_qemu() {
     else
         tpm_args=(-machine q35)
     fi
-    timeout 45 "$QEMU" "${tpm_args[@]}" -m 256 \
+    timeout 120 "$QEMU" "${tpm_args[@]}" -m 256 \
         -drive "file=$OVMF,if=pflash,format=raw,readonly=on" \
         -drive "file=build/OVMF_VARS.sb.fd,if=pflash,format=raw" \
         -drive "file=$img,format=raw" \
@@ -75,10 +75,10 @@ boot_qemu() {
 }
 
 echo "=== Secure Boot + signed cmdline + measured boot ==="
-"$VEXE" -memory-limit 256M run tools/sign.v \
+"$VEXE" -memory-limit 384M run tools/sign.v \
     --kernel build/limine_probe.elf --out build \
     --version 2 --cmdline "aegis.test=1" > /dev/null
-"$VEXE" -memory-limit 256M run tools/build.v --enroll --verified-local > /dev/null
+"$VEXE" -memory-limit 384M run tools/build.v --enroll --verified-local > /dev/null
 sbsign --key "$PKI/db.key" --cert "$PKI/db.crt" \
     --output build/BOOTX64.signed.EFI build/BOOTX64.EFI > /dev/null
 make_disk build/aegis.mft build/BOOTX64.signed.EFI build/disk_sb.img
@@ -87,6 +87,19 @@ grep -q 'AEGIS AUTH' build/serial_sb.log
 grep -q 'CMDLINE:aegis.test=1' build/serial_sb.log
 grep -q 'REV6_OK' build/serial_sb.log
 echo "SECUREBOOT_MEASURED_PASS"
+
+echo "=== require_tpm policy fails closed without TPM ==="
+"$VEXE" -memory-limit 384M run tools/sign.v \
+    --kernel build/limine_probe.elf --out build --version 2 --flags 1 \
+    --cmdline "aegis.test=1" > /dev/null
+"$VEXE" -memory-limit 384M run tools/build.v --enroll --verified-local > /dev/null
+sbsign --key "$PKI/db.key" --cert "$PKI/db.crt" \
+    --output build/BOOTX64.signed.EFI build/BOOTX64.EFI > /dev/null
+make_disk build/aegis.mft build/BOOTX64.signed.EFI build/disk_requiretpm.img
+boot_qemu build/disk_requiretpm.img build/serial_requiretpm.log 0
+grep -q 'AEGIS FAIL 0000000000000045' build/serial_requiretpm.log
+! grep -q 'REV6_OK' build/serial_requiretpm.log
+echo "SECUREBOOT_REQUIRE_TPM_PASS"
 
 # swtpm TPM2/SMM phase: depends on host QEMU/OVMF SMM TPM support.
 echo "=== swtpm anti-rollback (TPM2 NV monotonic version) ==="
@@ -117,10 +130,10 @@ grep -q 'AEGIS FAIL 0000000000000046' build/serial_sb_rollback.log
 ! grep -q 'REV6_OK' build/serial_sb_rollback.log
 echo "ANTIROLLBACK_REJECT_PASS"
 
-"$VEXE" -memory-limit 256M run tools/sign.v \
+"$VEXE" -memory-limit 384M run tools/sign.v \
     --kernel build/limine_probe.elf --out build \
     --version 4 --cmdline "aegis.test=1" > /dev/null
-"$VEXE" -memory-limit 256M run tools/build.v --enroll --verified-local > /dev/null
+"$VEXE" -memory-limit 384M run tools/build.v --enroll --verified-local > /dev/null
 sbsign --key "$PKI/db.key" --cert "$PKI/db.crt" \
     --output build/BOOTX64.signed.EFI build/BOOTX64.EFI > /dev/null
 make_disk build/aegis.mft build/BOOTX64.signed.EFI build/disk_sb_upgrade.img

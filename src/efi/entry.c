@@ -593,7 +593,7 @@ static void aegis_stall_us(uint64_t us) {
  * limine_smp_info.goto_address. Must be called before ExitBootServices. */
 void aegis_smp_start_aps(uint64_t cr3, uint64_t ap_stack_base, uint64_t stack_size,
                          const uint64_t *info_goto_ptrs, const uint32_t *apic_ids,
-                         uint64_t ap_count) {
+                         uint64_t ap_count, uint64_t hhdm_offset) {
     if (ap_count == 0) {
         return;
     }
@@ -617,11 +617,13 @@ void aegis_smp_start_aps(uint64_t cr3, uint64_t ap_stack_base, uint64_t stack_si
     gdtr[0] = (uint16_t)(5 * 8 - 1);
     *(volatile uint32_t *)(uintptr_t)0x6042 = 0x6018u;
 
+    volatile uint64_t *ap_info_ptr = (volatile uint64_t *)(uintptr_t)0x6060;
     volatile uint32_t *icr_hi = (volatile uint32_t *)(uintptr_t)0xfee00310u;
     volatile uint32_t *icr_lo = (volatile uint32_t *)(uintptr_t)0xfee00300u;
     for (uint64_t i = 0; i < ap_count; i++) {
         patch[1] = ap_stack_base + stack_size * (i + 1);
         patch[2] = info_goto_ptrs[i];
+        *ap_info_ptr = info_goto_ptrs[i] - 16; /* HHDM limine_smp_info VA */
         uint32_t dest = (apic_ids[i] & 0xffu) << 24;
         *icr_hi = dest;
         *icr_lo = 0x00004500u; /* INIT */
@@ -631,7 +633,6 @@ void aegis_smp_start_aps(uint64_t cr3, uint64_t ap_stack_base, uint64_t stack_si
         aegis_stall_us(200);
         *icr_hi = dest;
         *icr_lo = 0x00004600u | (0x7000u >> 12);
-        aegis_stall_us(1000);
     }
     /* Let APs finish real->long mode transition and enter the park loop. */
     aegis_stall_us(10000);
@@ -716,8 +717,8 @@ void aegis_smp_start_aps_a64(uint64_t root, uint64_t ap_stack_base,
         ctx[2] = mair;
         ctx[3] = sctlr_bits;
         ctx[4] = sctlr_clear;
-        ctx[5] = info_goto_ptrs[i]; /* physical address of goto_address */
-        ctx[6] = info_goto_ptrs[i] - 24 + hhdm_offset; /* aarch64 limine_smp_info VA */
+        ctx[5] = info_goto_ptrs[i]; /* HHDM address of goto_address */
+        ctx[6] = info_goto_ptrs[i] - 24; /* HHDM limine_smp_info VA (info_goto_ptrs already includes HHDM) */
         ctx[7] = ap_stack_base + stack_size * (i + 1);
         __asm__ volatile("dc cvac, %0; dsb sy" :: "r"(ctx) : "memory");
         uint64_t st = aegis_psci_smc(PSCI_CPU_ON_FID, mpidrs[i],
@@ -797,8 +798,13 @@ static EFI_STATUS aegis_get_global_u8(const char *ascii_name, uint8_t *out) {
     if (g_system_table == 0 || g_system_table->RuntimeServices == 0) {
         return EFI_UNSUPPORTED;
     }
+    /* UEFI variable names are case-sensitive ("SecureBoot", "SetupMode"). */
     CHAR16 name[64];
-    ascii_to_ucs2(ascii_name, name, 64);
+    uint64_t i = 0;
+    for (; i < 63 && ascii_name[i] != 0; i++) {
+        name[i] = (CHAR16)(unsigned char)ascii_name[i];
+    }
+    name[i] = 0;
     uint32_t attrs = 0;
     uint64_t size = 1;
     uint8_t value = 0;
@@ -849,13 +855,13 @@ uint64_t aegis_tpm_measure(uint32_t pcr, uint64_t data_addr, uint64_t data_len,
     event_buf[1] = (uint8_t)(total >> 8);
     event_buf[2] = (uint8_t)(total >> 16);
     event_buf[3] = (uint8_t)(total >> 24);
-    event_buf[4] = 14; // sizeof(EFI_TCG2_EVENT_HEADER)
-    event_buf[6] = 1;  // EFI_TCG2_EVENT_HEADER_VERSION
-    event_buf[8] = (uint8_t)pcr;
-    event_buf[9] = (uint8_t)(pcr >> 8);
-    event_buf[10] = (uint8_t)(pcr >> 16);
-    event_buf[11] = (uint8_t)(pcr >> 24);
-    event_buf[12] = 0x0a; // EV_IPL (TCG_PCR_EVENT2_TYPE_IPL)
+    event_buf[4] = 14; // HeaderSize = sizeof(EFI_TCG2_EVENT_HEADER)
+    event_buf[8] = 1;  // HeaderVersion @8 = EFI_TCG2_EVENT_HEADER_VERSION
+    event_buf[10] = (uint8_t)pcr;      // PCRIndex @10
+    event_buf[11] = (uint8_t)(pcr >> 8);
+    event_buf[12] = (uint8_t)(pcr >> 16);
+    event_buf[13] = (uint8_t)(pcr >> 24);
+    event_buf[14] = 0x0a; // EventType @14 = EV_IPL
     for (uint32_t i = 0; i < desc_len; i++) {
         event_buf[18 + i] = (uint8_t)description[i];
     }
@@ -925,22 +931,26 @@ int aegis_gop_framebuffer(uint64_t *base, uint64_t *size, uint32_t *width,
  * any other transport/command error fails closed. */
 #define AEGIS_NV_VERSION_INDEX 0x01800001u
 
-static void aegis_put_le16(uint8_t *p, uint16_t v) {
-    p[0] = (uint8_t)v;
-    p[1] = (uint8_t)(v >> 8);
+/* TPM2 command/response integers are big-endian on the wire. */
+static void aegis_put_be16(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)(v >> 8);
+    p[1] = (uint8_t)v;
 }
-static void aegis_put_le32(uint8_t *p, uint32_t v) {
-    p[0] = (uint8_t)v;
-    p[1] = (uint8_t)(v >> 8);
-    p[2] = (uint8_t)(v >> 16);
-    p[3] = (uint8_t)(v >> 24);
+static void aegis_put_be32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);
+    p[3] = (uint8_t)v;
 }
-static uint64_t aegis_get_le64(const uint8_t *p) {
-    uint64_t v = 0;
-    for (int i = 0; i < 8; i++) {
-        v |= (uint64_t)p[i] << (i * 8);
-    }
-    return v;
+static uint16_t aegis_get_be16(const uint8_t *p) {
+    return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
+}
+static uint32_t aegis_get_be32(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+static uint64_t aegis_get_be64(const uint8_t *p) {
+    return ((uint64_t)aegis_get_be32(p) << 32) | (uint64_t)aegis_get_be32(p + 4);
 }
 
 uint64_t aegis_tpm_nv_version(uint64_t *out_version) {
@@ -956,16 +966,20 @@ uint64_t aegis_tpm_nv_version(uint64_t *out_version) {
     if (st != EFI_SUCCESS || tcg == 0 || tcg->SubmitCommand == 0) {
         return EFI_UNSUPPORTED; // No TPM2: anti-rollback unavailable
     }
-    uint8_t cmd[32];
+    /* TPM2_NV_Read: header(10) + nvIndex(4) + authHandle(4) + authSize(4)
+     * + TPM2_RS_PW(9) + size(2) + offset(2) = 35 bytes, big-endian. */
+    uint8_t cmd[35];
     memset(cmd, 0, sizeof(cmd));
-    aegis_put_le16(cmd + 0, 0x8002);  // TPM2_ST_SESSIONS
-    aegis_put_le32(cmd + 2, (uint32_t)sizeof(cmd));
-    aegis_put_le32(cmd + 6, 0x0000014e); // TPM2_CC_NV_Read
-    aegis_put_le32(cmd + 10, AEGIS_NV_VERSION_INDEX);
-    aegis_put_le32(cmd + 14, 9);       // authorization area size (TPM2_RS_PW)
-    aegis_put_le32(cmd + 18, 0x40000009);
-    aegis_put_le16(cmd + 26, 8);       // read 8 bytes
-    aegis_put_le16(cmd + 28, 0);       // offset 0
+    aegis_put_be16(cmd + 0, 0x8002);     // TPM2_ST_SESSIONS
+    aegis_put_be32(cmd + 2, (uint32_t)sizeof(cmd));
+    aegis_put_be32(cmd + 6, 0x0000014e); // TPM2_CC_NV_Read
+    aegis_put_be32(cmd + 10, AEGIS_NV_VERSION_INDEX);
+    aegis_put_be32(cmd + 14, 0x40000001); // TPM_RH_OWNER (auth handle)
+    aegis_put_be32(cmd + 18, 9);          // authSize = sizeof(TPM2_RS_PW)
+    aegis_put_be32(cmd + 22, 0x40000009); // TPM_RH_NULL session
+    cmd[30] = 0x09;                       // sessionAttributes = continueSession
+    aegis_put_be16(cmd + 31, 8);          // size
+    aegis_put_be16(cmd + 33, 0);          // offset
     uint8_t resp[64];
     memset(resp, 0, sizeof(resp));
     st = tcg->SubmitCommand(tcg, (uint32_t)sizeof(cmd), cmd,
@@ -973,18 +987,17 @@ uint64_t aegis_tpm_nv_version(uint64_t *out_version) {
     if (st != EFI_SUCCESS) {
         return (uint64_t)st;
     }
-    uint32_t rc = (uint32_t)resp[6] | ((uint32_t)resp[7] << 8) |
-                  ((uint32_t)resp[8] << 16) | ((uint32_t)resp[9] << 24);
+    uint32_t rc = aegis_get_be32(resp + 6);
     if (rc == 0) {
-        if (resp[10] != 8) {
+        if (aegis_get_be16(resp + 10) != 8) {
             return EFI_BAD_BUFFER_SIZE;
         }
-        *out_version = aegis_get_le64(resp + 14);
+        *out_version = aegis_get_be64(resp + 12); // TPM2B data @10..11, version @12..19
         return 0;
     }
-    // TPM_RC_HANDLE (0x8b), TPM_RC_NV_UNINITIALIZED (0x14e), or
-    // TPM_RC_NV_AUTHORIZATION-related absence of the version NV index.
-    if (rc == 0x8b || rc == 0x14e || rc == 0x147) {
+    // TPM_RC_HANDLE (0x08b / 0x18b) or TPM_RC_NV_UNINITIALIZED (0x14a)
+    // means the version NV index has not been defined yet (version 0).
+    if (rc == 0x8b || rc == 0x18b || rc == 0x14a) {
         *out_version = 0;
         return 0;
     }
@@ -1146,6 +1159,8 @@ void aegis_vheap_init(uint64_t base, uint64_t size) {
     g_vheap_used = 0;
 }
 
+void *memdup_noscan(const void *src, size_t len);
+
 void *memdup(const void *src, size_t len) {
     size_t aligned = (len + 15u) & ~(size_t)15u;
     if (g_vheap == 0 || aligned > g_vheap_size - g_vheap_used) {
@@ -1155,6 +1170,10 @@ void *memdup(const void *src, size_t len) {
     g_vheap_used += aligned;
     memcpy(p, src, len);
     return p;
+}
+
+void *memdup_noscan(const void *src, size_t len) {
+    return memdup(src, len);
 }
 
 /* Minimal libc subset for V's freestanding C output. */

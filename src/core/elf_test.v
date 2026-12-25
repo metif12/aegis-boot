@@ -5,7 +5,11 @@ import os
 
 fn test_parse_elf64_lofi() {
 	// Use the real Loom kernel ELF when available as a host fixture.
-	path := '../loom/target/loom.elf'
+	path := if os.exists('loom/target/loom.elf') {
+		'loom/target/loom.elf'
+	} else {
+		'../loom/target/loom.elf'
+	}
 	if !os.exists(path) {
 		return
 	}
