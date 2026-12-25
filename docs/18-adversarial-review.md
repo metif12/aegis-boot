@@ -34,6 +34,18 @@ Also fixed `memdup_noscan` prototype availability via `src/efi/v_runtime.h`.
 `SECUREBOOT_POLICY_PASS`, `SECUREBOOT_REQUIRE_TPM_PASS`,
 `ASAN_UBSAN_FUZZ_PASS` (structured seeds).
 
+## Follow-up work (user "Do all")
+- x86_64 AP startup now prefers `EFI_MP_SERVICES_PROTOCOL.StartupThisAP`
+  (non-blocking), matching `GetProcessorInfo().ProcessorId` to MADT APIC IDs;
+  all APs reach our CR3/stack/park handshake before `ExitBootServices`, with
+  INIT/SIPI as fallback. Under QEMU 8.2 + EDK2 202408 they still do not exit
+  the park loop into the kernel handler.
+- swtpm test order fixed (daemon started before first TPM boot); PCR 11 check
+  added via `tpm2_pcrread sha256:11` when the host SMM TPM phase runs.
+- BLS Type #1 fixed-width config parser (`core.parse_bls_config`) + developer
+  mode `\loader\entries\*.conf` options wired into the Multiboot2 cmdline tag
+  (`MB2_HANDOFF_PASS` with `aegis.bls=1`), plus ASan/UBSan coverage.
+
 ## Residual (documented, not fixed)
 x86_64 INIT/SIPI startup under QEMU 8.2 + EDK2 202408 wakes only one AP from
 INIT/SIPI, and that AP does not exit the park loop; so `X64_SMP_PASS` currently

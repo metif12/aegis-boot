@@ -17,6 +17,21 @@ pub struct BlsCounter {
 	pub     suffix_off  u64 // byte offset of '+'
 }
 
+pub const bls_max_config_len = u64(4096)
+pub const bls_path_cap = u64(64)
+pub const bls_opt_cap = u64(128)
+
+pub struct BlsConfig {
+	pub     title_len   u32
+	pub     linux_len   u32
+	pub     initrd_len  u32
+	pub     options_len u32
+	pub     title       [32]u8
+	pub     linux       [bls_path_cap]u8
+	pub     initrd      [bls_path_cap]u8
+	pub     options     [bls_opt_cap]u8
+}
+
 fn digit_val(c u8) u32 {
 	if c >= `0` && c <= `9` {
 		return u32(c - `0`)
@@ -108,6 +123,110 @@ pub fn parse_bls_counter(buf &u8, len u64, mut out &BlsCounter) bool {
 
 pub fn bls_exhausted(c &BlsCounter) bool {
 	return c.has_counter && c.tries == 0
+}
+
+fn bls_safe_path(buf &u8, off u64, len u64) bool {
+	if len == 0 || len >= bls_path_cap {
+		return false
+	}
+	if unsafe { buf[off] } == `/` || unsafe { buf[off] } == u8(92) {
+		return false
+	}
+	for i := u64(0); i < len; i++ {
+		c := unsafe { buf[off + i] }
+		if c < 33 || c > 126 || c == `"` || c == `'` || c == u8(92) {
+			return false
+		}
+		if c == `.` && i + 1 < len && unsafe { buf[off + i + 1] } == `.` {
+			return false
+		}
+	}
+	return true
+}
+
+// Parse a bounded BLS Type #1 .conf (fixed-width fields, no allocations).
+// Only title/linux/initrd/options keys are accepted; unknown keys are ignored.
+pub fn parse_bls_config(buf &u8, len u64, mut out &BlsConfig) bool {
+	unsafe {
+		*out = BlsConfig{}
+	}
+	if len == 0 || len > bls_max_config_len {
+		return false
+	}
+	mut pos := u64(0)
+	for pos < len {
+		mut end := pos
+		for end < len && unsafe { buf[end] } != u8(10) {
+			end++
+		}
+		mut line_len := end - pos
+		if line_len > 0 && line_len <= 512 && unsafe { buf[pos + line_len - 1] } == u8(13) {
+			line_len--
+		}
+		if line_len > 0 {
+			mut sp := u64(0)
+			for sp < line_len && unsafe { buf[pos + sp] } != ` ` && unsafe { buf[pos + sp] } != u8(9) {
+				sp++
+			}
+			key_len := sp
+			mut val := sp
+			for val < line_len && (unsafe { buf[pos + val] } == ` ` || unsafe { buf[pos + val] } == u8(9)) {
+				val++
+			}
+			vlen := line_len - val
+			if key_len == 5 && unsafe { buf[pos] } == `t` && unsafe { buf[pos + 1] } == `i`
+				&& unsafe { buf[pos + 2] } == `t` && unsafe { buf[pos + 3] } == `l`
+				&& unsafe { buf[pos + 4] } == `e` {
+				if vlen > 0 && vlen < out.title.len {
+					for i := u64(0); i < vlen; i++ {
+						c := unsafe { buf[pos + val + i] }
+						if c < 32 || c > 126 {
+							return false
+						}
+						unsafe { out.title[i] = c }
+					}
+					unsafe { out.title_len = u32(vlen) }
+				}
+			} else if key_len == 5 && unsafe { buf[pos] } == `l` && unsafe { buf[pos + 1] } == `i`
+				&& unsafe { buf[pos + 2] } == `n` && unsafe { buf[pos + 3] } == `u`
+				&& unsafe { buf[pos + 4] } == `x` {
+				if !bls_safe_path(buf, pos + val, vlen) {
+					return false
+				}
+				for i := u64(0); i < vlen; i++ {
+					unsafe { out.linux[i] = buf[pos + val + i] }
+				}
+				unsafe { out.linux_len = u32(vlen) }
+			} else if key_len == 6 && unsafe { buf[pos] } == `i` && unsafe { buf[pos + 1] } == `n`
+				&& unsafe { buf[pos + 2] } == `i` && unsafe { buf[pos + 3] } == `t`
+				&& unsafe { buf[pos + 4] } == `r` && unsafe { buf[pos + 5] } == `d` {
+				if !bls_safe_path(buf, pos + val, vlen) {
+					return false
+				}
+				for i := u64(0); i < vlen; i++ {
+					unsafe { out.initrd[i] = buf[pos + val + i] }
+				}
+				unsafe { out.initrd_len = u32(vlen) }
+			} else if key_len == 7 && unsafe { buf[pos] } == `o` && unsafe { buf[pos + 1] } == `p`
+				&& unsafe { buf[pos + 2] } == `t` && unsafe { buf[pos + 3] } == `i`
+				&& unsafe { buf[pos + 4] } == `o` && unsafe { buf[pos + 5] } == `n`
+				&& unsafe { buf[pos + 6] } == `s` {
+				if vlen >= out.options.len {
+					return false
+				}
+				for i := u64(0); i < vlen; i++ {
+					c := unsafe { buf[pos + val + i] }
+					if c < 32 || c > 126 {
+						return false
+					}
+					unsafe { out.options[i] = c }
+				}
+				unsafe { out.options_len = u32(vlen) }
+			}
+		}
+		pos = end + 1
+	}
+	return unsafe { out.linux_len > 0 }
 }
 
 // Produce the next fixed-width filename after a boot attempt. Returns false

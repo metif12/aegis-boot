@@ -51,6 +51,8 @@ _start:
     jmp .next
 .cmdline:
     orl $1, %r13d
+    leaq 8(%r10), %rsi
+    call serial_str
     jmp .next
 .mmap:
     cmpl $24, 8(%r10)                    /* entry_size >= 24 */

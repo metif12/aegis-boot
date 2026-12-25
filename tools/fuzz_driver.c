@@ -91,10 +91,9 @@ static void seed_structured(uint8_t *buf, uint64_t *len, uint64_t rng, int kind)
         buf[15] = (uint8_t)((0u - (0xe85250d6u + 4u + 16u)) >> 24);
         *len = 64;
         break;
-    default: /* BLS fixed-width counter + .conf suffix */
-        *len = 48 + (rng % 16);
-        memcpy(buf + *len - 5, ".conf", 5);
-        memcpy(buf, "12345-99999-1", 13);
+    default: /* BLS Type #1 config + boot-counting filename */
+        memcpy(buf, "title Aegis\r\nlinux aegis.elf\r\ninitrd initrd.img\r\noptions quiet\r\n", 64);
+        *len = 64;
         break;
     }
 }

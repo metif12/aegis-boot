@@ -60,6 +60,8 @@ clang -target x86_64-none-elf -ffreestanding -nostdlib -c tests/mb2_kernel.S \
     -o build/mb2_kernel.o
 ld.lld -T tests/mb2_kernel.ld -o build/mb2_kernel.elf build/mb2_kernel.o
 
+# Limine SMP AP wake probe.
+
 
 for out in BOOTX64.EFI BOOTAA64.EFI; do
     echo "=== $out ==="

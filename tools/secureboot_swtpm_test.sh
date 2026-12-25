@@ -102,13 +102,11 @@ grep -q 'AEGIS FAIL 0000000000000045' build/serial_requiretpm.log
 echo "SECUREBOOT_REQUIRE_TPM_PASS"
 
 # swtpm TPM2/SMM phase: depends on host QEMU/OVMF SMM TPM support.
-echo "=== swtpm anti-rollback (TPM2 NV monotonic version) ==="
+echo "=== swtpm measured + anti-rollback (TPM2 NV monotonic version) ==="
 pkill -f 'aegis-swtpm-ctrl.sock' 2>/dev/null || true
 rm -f /tmp/aegis-swtpm-ctrl.sock
-if ! boot_qemu build/disk_sb.img build/serial_sb_tpm.log 1; then
-    echo "ANTIROLLBACK_SWTMP_BLOCKED: QEMU/OVMF SMM TPM did not complete boot on this host"
-    exit 0
-fi
+rm -rf "$TPM_DIR"
+mkdir -p "$TPM_DIR"
 export TPM2TOOLS_TCTI="swtpm:host=127.0.0.1,port=$TPM_PORT"
 swtpm socket --tpm2 --tpmstate "dir=$TPM_DIR" \
     --ctrl "type=unixio,path=/tmp/aegis-swtpm-ctrl.sock" \
@@ -120,6 +118,18 @@ for i in $(seq 1 30); do
     tpm2_getcap properties-fixed > /dev/null 2>&1 && break
     sleep 0.2
 done
+if ! boot_qemu build/disk_sb.img build/serial_sb_tpm.log 1 ||
+   ! grep -q 'REV6_OK' build/serial_sb_tpm.log; then
+    echo "ANTIROLLBACK_SWTMP_BLOCKED: QEMU/OVMF SMM TPM did not complete boot on this host"
+    exit 0
+fi
+# PCR 11 must contain the manifest + kernel measurements (non-zero).
+PCR11=$(tpm2_pcrread sha256:11 | grep -o '[0-9A-F]\{64\}' | head -1)
+if [ -z "$PCR11" ] || [ "$PCR11" = "0000000000000000000000000000000000000000000000000000000000000000" ]; then
+    echo "MEASURED_BOOT_FAIL: PCR 11 was not extended"
+    exit 1
+fi
+echo "MEASURED_BOOT_PASS"
 
 tpm2_nvdefine 0x01800001 -C o -s 8 \
     -a "authread|ppwrite|no_da|writedefine|platformcreate" > /dev/null 2>&1

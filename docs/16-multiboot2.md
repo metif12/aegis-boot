@@ -33,3 +33,9 @@ other GPRs, masks interrupts (`RFLAGS=0x2`), and jumps into the kernel in
 `tests/mb2_kernel.ld`), which verifies the magic/checksum and walks MBI2 tags
 for cmdline and memory map before printing `MB2_OK`. `src/core/mb2_test.v`
 covers header checksum validation and tag encoding. Result: `MB2_HANDOFF_PASS`.
+
+`tools/qemu_mb2_test.sh` also places a BLS Type #1 config at
+`\loader\entries\aegis.conf` with `options aegis.bls=1`; developer-mode Layer 0
+parses it with `core.parse_bls_config` and passes those options as the Multiboot2
+command-line tag. Raw Linux bzImage/initrd handoff remains unimplemented (only
+Aegis-supported payloads are booted from BLS configs).

@@ -14,6 +14,10 @@ mmd -i "$IMG" ::/EFI
 mmd -i "$IMG" ::/EFI/BOOT
 mcopy -i "$IMG" build/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
 mcopy -i "$IMG" build/mb2_kernel.elf ::/mb2.elf
+mmd -i "$IMG" ::/loader
+mmd -i "$IMG" ::/loader/entries
+printf 'title Aegis BLS\r\nlinux mb2.elf\r\noptions aegis.bls=1\r\n' > build/aegis.conf
+mcopy -i "$IMG" build/aegis.conf ::/loader/entries/aegis.conf
 
 rm -f build/serial_mb2.log
 "$AEGIS_TIMEOUT" 45 "$AEGIS_QEMU_X64" \
@@ -22,7 +26,7 @@ rm -f build/serial_mb2.log
   -drive "file=$IMG",format=raw \
   -display none -serial file:build/serial_mb2.log -monitor none \
   > build/qemu_mb2.log 2>&1 || true
-grep -q 'MB2_OK' build/serial_mb2.log && echo "MB2_HANDOFF_PASS" || {
+grep -q 'MB2_OK' build/serial_mb2.log && grep -q 'aegis.bls=1' build/serial_mb2.log && echo "MB2_HANDOFF_PASS" || {
     echo "MB2_HANDOFF_FAIL"
     tail -c 600 build/serial_mb2.log | cat -v
     exit 1

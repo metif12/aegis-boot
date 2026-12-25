@@ -22,6 +22,8 @@ $if aegis_fuzz_harness ? {
 		core.parse_madt_gicc(buf, len, mut &ids, mut &cnt)
 		mut c := core.BlsCounter{}
 		core.parse_bls_counter(buf, len, mut &c)
+		mut cfg := core.BlsConfig{}
+		core.parse_bls_config(buf, len, mut &cfg)
 		core.has_mb2_header(buf, len)
 		mut digest := [32]u8{}
 		core.sha256_sum(buf, len, &digest)

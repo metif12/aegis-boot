@@ -30,12 +30,13 @@ relocations.
 entries, truncation, and malformed entry lengths.
 
 Residual (from adversarial review round 1, docs/18-adversarial-review.md):
-QEMU 8.2 + EDK2 202408 wakes only the first AP from our INIT/SIPI sequence;
-the x86_64 gate therefore proves MADT discovery and BSP boot, not AP execution
-in the kernel. The trampoline's far-jump offsets, per-AP GDTR, and HHDM `rdi`
-have been corrected; the remaining work is firmware-cooperative AP release
-(e.g. UEFI MP Services) so all APs enter the trampoline. aarch64 SMP is fully
-verified.
+`aegis_smp_start_aps` now prefers firmware-cooperative
+`EFI_MP_SERVICES_PROTOCOL.StartupThisAP` (non-blocking), switching each AP to
+our CR3 and dedicated stack and waiting for all APs to reach the park loop
+before `ExitBootServices`; INIT/SIPI remains the fallback. Under QEMU 8.2 +
+EDK2 202408 all APs report ready, but they do not exit the park loop to enter
+the kernel AP handler, so `X64_SMP_PASS` currently proves MADT discovery and
+BSP boot only. aarch64 SMP is fully verified.
 
 ## AArch64 (PSCI CPU_ON + MADT GICC)
 

@@ -56,3 +56,24 @@ fn test_bls_fixed_width_counter() {
 	assert parse_bls_counter(unsafe { &maxc[0] }, u64(maxc.len), mut &mx)
 	assert !bls_next_attempt(unsafe { &maxc[0] }, u64(maxc.len), mut &out, mut &out_len)
 }
+
+fn test_parse_bls_config() {
+	text := 'title Aegis Test\r\nlinux mb2.elf\r\ninitrd initrd.img\r\noptions console=ttyS0 quiet\r\n'
+	mut cfg := BlsConfig{}
+	assert parse_bls_config(unsafe { &text[0] }, u64(text.len), mut &cfg)
+	assert cfg.title_len == 10
+	assert cfg.linux_len == 7
+	assert cfg.initrd_len == 10
+	assert cfg.options_len == 19
+	mut linux := ''
+	for i := u32(0); i < cfg.linux_len; i++ {
+		linux += cfg.linux[i].ascii_str()
+	}
+	assert linux == 'mb2.elf'
+	bad := 'linux ../secret\r\n'
+	assert !parse_bls_config(unsafe { &bad[0] }, u64(bad.len), mut &cfg)
+	abs := 'linux /etc/passwd\r\n'
+	assert !parse_bls_config(unsafe { &abs[0] }, u64(abs.len), mut &cfg)
+	empty := 'title Only\r\n'
+	assert !parse_bls_config(unsafe { &empty[0] }, u64(empty.len), mut &cfg)
+}

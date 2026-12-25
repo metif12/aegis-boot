@@ -109,6 +109,25 @@ const addon_path = [
 ]! // "\EFI\AEGIS\ADDON.EFI\0"
 const uki_dir_path = [u8(92), u8(69), u8(70), u8(73), u8(92), u8(76), u8(105), u8(110), u8(117),
 	u8(120), u8(92), u8(0)]! // "\EFI\Linux\0"
+const bls_entries_path = [
+	u8(92),
+	u8(108),
+	u8(111),
+	u8(97),
+	u8(100),
+	u8(101),
+	u8(114),
+	u8(92),
+	u8(101),
+	u8(110),
+	u8(116),
+	u8(114),
+	u8(105),
+	u8(101),
+	u8(115),
+	u8(92),
+	u8(0),
+]! // "\loader\entries\0"
 const bls_dir_path = [
 	u8(92),
 	u8(108),
@@ -676,6 +695,7 @@ fn sort_mem_entries(mut entries &[max_entries]MemEntry, count u64) {
 }
 
 const suffix_efi = [u8(46), u8(101), u8(102), u8(105)]! // ".efi"
+const suffix_conf = [u8(46), u8(99), u8(111), u8(110), u8(102)]! // ".conf"
 
 fn ascii_ends_with_ci(buf &u8, base u64, len u64, suffix &u8, slen u64) bool {
 	if len < slen {
@@ -822,6 +842,8 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 	// Developer-mode BLS/UKI discovery. Authenticated mode never reads a text
 	// config or an unsigned directory entry; only the signed manifest can select
 	// payloads there. Discovered UKIs still go through firmware LoadImage.
+	mut bls_options := [core.bls_opt_cap]u8{}
+	mut bls_options_len := u64(0)
 	if !authenticated {
 		mut names := [512]u8{} // 8 slots x 64 bytes
 		mut lens := [8]u32{}
@@ -849,13 +871,49 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 			}
 		}
 		// BLS fixed-width boot counting: skip exhausted A/B assessment entries.
-		bls_count := C.aegis_enum_dir(unsafe { &bls_dir_path[0] }, unsafe { &names[0] },
+		mut bls_count := C.aegis_enum_dir(unsafe { &bls_dir_path[0] }, unsafe { &names[0] },
 			64, unsafe { &lens[0] }, 8)
 		for i := u64(0); i < bls_count; i++ {
 			mut c := core.BlsCounter{}
 			if core.parse_bls_counter(unsafe { &names[i * 64] }, u64(unsafe { lens[i] }), mut &c)
 				&& core.bls_exhausted(&c) {
 				continue
+			}
+		}
+		// BLS Type #1 config: parse the first non-exhausted \loader\entries\*.conf
+		// to obtain its signed-out-of-band cmdline options (developer mode only).
+		bls_count = C.aegis_enum_dir(unsafe { &bls_entries_path[0] }, unsafe { &names[0] },
+			64, unsafe { &lens[0] }, 8)
+		for i := u64(0); i < bls_count; i++ {
+			base := i * 64
+			nlen := u64(unsafe { lens[i] })
+			if !ascii_ends_with_ci(unsafe { &names[0] }, base, nlen, unsafe { &suffix_conf[0] }, 5) {
+				continue
+			}
+			mut c := core.BlsCounter{}
+			if core.parse_bls_counter(unsafe { &names[base] }, nlen, mut &c) && core.bls_exhausted(&c) {
+				continue
+			}
+			mut conf_path := [128]u8{}
+			mut pos := u64(0)
+			p1 := append_fixed(mut &conf_path, mut &pos, unsafe { &bls_entries_path[0] }, u64(bls_entries_path.len - 1), false)
+			p2 := append_fixed(mut &conf_path, mut &pos, unsafe { &names[base] }, nlen, true)
+			if !p1 || !p2 {
+				continue
+			}
+			mut conf_size := u64(0)
+			conf_addr := C.aegis_boot_read_optional(unsafe { &conf_path[0] }, &conf_size)
+			if conf_addr == 0 || conf_size > core.bls_max_config_len {
+				continue
+			}
+			mut cfg := core.BlsConfig{}
+			if core.parse_bls_config(unsafe { &u8(conf_addr) }, conf_size, mut &cfg) {
+				bls_options_len = u64(cfg.options_len)
+				for k := u64(0); k < bls_options_len; k++ {
+					bls_options[k] = cfg.options[k]
+				}
+				bls_options[bls_options_len] = 0
+				break
 			}
 		}
 	}
@@ -1411,8 +1469,12 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 			if mb2_mode {
 				// build_mb2_info runs before CR3 is switched to our page tables,
 				// so the identity-mapped physical cmdline pointer is used here.
+				mut cmd_ptr := unsafe { &msg_empty_cmdline[0] }
+				if bls_options_len > 0 {
+					cmd_ptr = unsafe { &bls_options[0] }
+				}
 				mb2_total := build_mb2_info(unsafe { &u8(mb2_buf) }, 8 * page_size,
-					&entries, count, unsafe { &msg_empty_cmdline[0] })
+					&entries, count, cmd_ptr)
 				if mb2_total == 0 {
 					C.aegis_fail(0x4f, 0)
 				}
