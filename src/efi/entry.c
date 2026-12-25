@@ -578,188 +578,21 @@ void aegis_enter_mb2(uint64_t entry, uint64_t cr3, uint64_t stack_top,
 extern const uint8_t _aegis_ap_trampoline_start[];
 extern const uint8_t _aegis_ap_trampoline_end[];
 
-static void aegis_stall_us(uint64_t us) {
-    if (g_bs != 0) {
-        ((void (*)(uint64_t))g_bs->Stall)(us);
-    } else {
-        for (volatile uint64_t i = 0; i < us * 10; i++) {
-            __asm__ volatile("inb $0x80, %%al" ::: "al");
-        }
+/* Port-I/O based delay; no UEFI boot services required after ExitBootServices. */
+static void aegis_io_delay(uint64_t us) {
+    for (volatile uint64_t i = 0; i < us * 10; i++) {
+        __asm__ volatile("inb $0x80, %%al" ::: "al");
     }
 }
 
-/* Bring up secondary x86_64 CPUs via Local APIC INIT/SIPI. The 16/32/64-bit
- * trampoline is copied below 1 MiB and parks each AP until the kernel writes
- * limine_smp_info.goto_address. Must be called before ExitBootServices. */
-/* EFI_MP_SERVICES_PROTOCOL layout (UEFI PI 1.2 Vol 2). */
-typedef struct {
-    uint64_t GetNumberOfProcessors;
-    uint64_t GetProcessorInfo;
-    uint64_t StartupAllAPs;
-    uint64_t StartupThisAP;
-    uint64_t SwitchBSP;
-    uint64_t EnableDisableAP;
-    uint64_t WhoAmI;
-} EFI_MP_SERVICES_PROTOCOL_PREFIX;
-
-typedef struct {
-    uint64_t ProcessorId;
-    uint32_t StatusFlag;
-    uint32_t Package;
-    uint32_t Core;
-    uint32_t Thread;
-    uint32_t Reserved;
-    uint64_t ProcessorConfigBits;
-    uint64_t Reserved2;
-} EFI_PROCESSOR_INFORMATION;
-
-/* Per-AP context consumed by aegis_ap_mp_entry (64-byte aligned). */
-typedef struct {
-    uint64_t cr3;
-    uint64_t stack_top;
-    uint64_t goto_ptr;
-    uint64_t info_va;
-    uint8_t ready;
-    uint8_t pad[7];
-} aegis_mp_ctx;
-
-/* Runs on an AP started via EFI_MP_SERVICES_PROTOCOL.StartupThisAP in
- * long mode with firmware page tables. Switches to our CR3 and dedicated
- * stack, then parks until the kernel writes goto_address, exactly like the
- * INIT/SIPI trampoline. Never returns to firmware. */
-static void aegis_ap_mp_entry(void *arg) {
-    __asm__ volatile(
-        "cli\n\t"
-        "movq %%rdi, %%r12\n\t"      /* r12 = per-AP context */
-        "movq 0(%%r12), %%rax\n\t"   /* cr3 */
-        "movq %%rax, %%cr3\n\t"
-        "movq 8(%%r12), %%rsp\n\t"   /* dedicated AP stack */
-        "andq $-16, %%rsp\n\t"
-        "movq 16(%%r12), %%r13\n\t"  /* HHDM address of goto_address */
-        "movq 24(%%r12), %%rdi\n\t"  /* HHDM limine_smp_info* */
-        "movb $1, 32(%%r12)\n\t"     /* ready */
-        "1: pause\n\t"
-        "movq (%%r13), %%rax\n\t"
-        "testq %%rax, %%rax\n\t"
-        "jz 1b\n\t"
-        "xorq %%rbx, %%rbx\n\t"
-        "xorq %%rcx, %%rcx\n\t"
-        "xorq %%rdx, %%rdx\n\t"
-        "xorq %%rsi, %%rsi\n\t"
-        "xorq %%r8, %%r8\n\t"
-        "xorq %%r9, %%r9\n\t"
-        "xorq %%r10, %%r10\n\t"
-        "xorq %%r11, %%r11\n\t"
-        "xorq %%r12, %%r12\n\t"
-        "xorq %%r13, %%r13\n\t"
-        "xorq %%r14, %%r14\n\t"
-        "xorq %%r15, %%r15\n\t"
-        "xorq %%rbp, %%rbp\n\t"
-        "pushq $0x2\n\t"
-        "popfq\n\t"
-        "jmp *%%rax\n\t"
-        :
-        : "D"(arg)
-        : "rax", "rbx", "rcx", "rdx", "rsi", "rbp",
-          "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "memory"
-    );
-}
-
-/* Start APs through firmware MP Services so EDK2 cooperatively releases
- * them from its park loop. Returns EFI_SUCCESS if all APs reached the park
- * loop; EFI_UNSUPPORTED if MP Services cannot dispatch non-blocking APs. */
-static uint64_t aegis_smp_start_mp(uint64_t cr3, uint64_t ap_stack_base,
-                                   uint64_t stack_size,
-                                   const uint64_t *info_goto_ptrs,
-                                   const uint32_t *apic_ids, uint64_t ap_count) {
-    if (g_bs == 0 || ap_count == 0) {
-        return EFI_UNSUPPORTED;
-    }
-    const EFI_GUID mp_guid = EFI_GUID(0x3fdda605, 0xa76e, 0x4f46, 0xad, 0x29, 0x12, 0xf4, 0x53, 0x1b, 0x3d, 0x08);
-    EFI_MP_SERVICES_PROTOCOL_PREFIX *mp = 0;
-    if (g_bs->LocateProtocol(&mp_guid, 0, (void **)&mp) != EFI_SUCCESS || mp == 0) {
-        return EFI_UNSUPPORTED;
-    }
-    EFI_STATUS (*create_event)(uint32_t, uint32_t, void *, void *, void **) =
-        (void *)g_bs->CreateEvent;
-    if (create_event == 0) {
-        return EFI_UNSUPPORTED;
-    }
-    void *wait_evt = 0;
-    if (create_event(0, 4, 0, 0, &wait_evt) != EFI_SUCCESS) {
-        return EFI_UNSUPPORTED;
-    }
-    EFI_STATUS (*get_count)(void *, uint64_t *, uint64_t *) = (void *)mp->GetNumberOfProcessors;
-    EFI_STATUS (*get_info)(void *, uint64_t, EFI_PROCESSOR_INFORMATION *) = (void *)mp->GetProcessorInfo;
-    EFI_STATUS (*who_am_i)(void *, uint64_t *) = (void *)mp->WhoAmI;
-    EFI_STATUS (*startup_ap)(void *, void (*)(void *), uint64_t, void *,
-                             uint64_t, void *, uint8_t *) = (void *)mp->StartupThisAP;
-    if (get_count == 0 || get_info == 0 || who_am_i == 0 || startup_ap == 0) {
-        return EFI_UNSUPPORTED;
-    }
-    uint64_t total = 0, enabled = 0, bsp_num = 0;
-    get_count(mp, &total, &enabled);
-    who_am_i(mp, &bsp_num);
-    if (enabled < 1 + ap_count) {
-        return EFI_UNSUPPORTED;
-    }
-
-    void *raw_ctx = 0;
-    if (g_bs->AllocatePool(EfiLoaderData, ap_count * sizeof(aegis_mp_ctx), &raw_ctx) != EFI_SUCCESS) {
-        return EFI_UNSUPPORTED;
-    }
-    memset(raw_ctx, 0, ap_count * sizeof(aegis_mp_ctx));
-    /* Populate contexts in the same slot order as info_goto_ptrs / apic_ids. */
-    for (uint64_t i = 0; i < ap_count; i++) {
-        aegis_mp_ctx *ctx = (aegis_mp_ctx *)((uint8_t *)raw_ctx + i * sizeof(aegis_mp_ctx));
-        ctx->cr3 = cr3;
-        ctx->stack_top = ap_stack_base + stack_size * (i + 1);
-        ctx->goto_ptr = info_goto_ptrs[i];
-        ctx->info_va = info_goto_ptrs[i] - 16;
-    }
-    /* Dispatch non-blocking StartupThisAP to each non-BSP processor number,
-     * matching GetProcessorInfo().ProcessorId to our MADT APIC ID slot. */
-    for (uint64_t n = 0; n < enabled; n++) {
-        if (n == bsp_num) {
-            continue;
-        }
-        EFI_PROCESSOR_INFORMATION info;
-        memset(&info, 0, sizeof(info));
-        if (get_info(mp, n, &info) != EFI_SUCCESS) {
-            return EFI_DEVICE_ERROR;
-        }
-        uint64_t slot = ap_count;
-        for (uint64_t i = 0; i < ap_count; i++) {
-            if ((info.ProcessorId & 0xffffffffULL) == apic_ids[i]) {
-                slot = i;
-                break;
-            }
-        }
-        if (slot >= ap_count) {
-            return EFI_NOT_FOUND;
-        }
-        aegis_mp_ctx *ctx = (aegis_mp_ctx *)((uint8_t *)raw_ctx + slot * sizeof(aegis_mp_ctx));
-        EFI_STATUS st = startup_ap(mp, aegis_ap_mp_entry, n, wait_evt, 0, ctx, 0);
-        if (st != EFI_SUCCESS) {
-            return (uint64_t)st;
-        }
-    }
-    uint64_t spins = 0, ready = 0;
-    while (ready < ap_count && spins < 1000) {
-        ready = 0;
-        for (uint64_t i = 0; i < ap_count; i++) {
-            aegis_mp_ctx *ctx = (aegis_mp_ctx *)((uint8_t *)raw_ctx + i * sizeof(aegis_mp_ctx));
-            ready += ctx->ready != 0;
-        }
-        aegis_stall_us(100);
-        spins++;
-    }
-    return ready == ap_count ? EFI_SUCCESS : EFI_DEVICE_ERROR;
-}
-
-void aegis_smp_start_aps(uint64_t cr3, uint64_t ap_stack_base, uint64_t stack_size,
-                         const uint64_t *info_goto_ptrs, const uint32_t *apic_ids,
-                         uint64_t ap_count, uint64_t hhdm_offset) {
+/* Wake x86_64 APs with INIT/SIPI after ExitBootServices. Firmware MP Services
+ * reclaims its APs into an HLT park loop on ExitBootServices, so APs are only
+ * released once firmware is gone. The trampoline at 0x8000 (SIPI vector 8)
+ * switches each AP to our CR3, flat GDT and dedicated stack, then parks until
+ * the kernel writes limine_smp_info.goto_address. */
+void aegis_smp_wake_aps(uint64_t cr3, uint64_t ap_stack_base, uint64_t stack_size,
+                        const uint64_t *info_goto_ptrs, const uint32_t *apic_ids,
+                        uint64_t ap_count) {
     if (ap_count == 0) {
         return;
     }
@@ -767,28 +600,19 @@ void aegis_smp_start_aps(uint64_t cr3, uint64_t ap_stack_base, uint64_t stack_si
     if (tlen == 0 || tlen > 0x800) {
         aegis_fail(0x52, tlen);
     }
-    memcpy((void *)(uintptr_t)0x7000, _aegis_ap_trampoline_start, tlen);
-
-    volatile uint64_t *patch = (volatile uint64_t *)(uintptr_t)0x6000;
+    memcpy((void *)(uintptr_t)0x8000, _aegis_ap_trampoline_start, tlen);
+    volatile uint64_t *patch = (volatile uint64_t *)(uintptr_t)0x9000;
     patch[0] = cr3;
-    patch[1] = 0;
-    patch[2] = 0;
-    uint64_t *gdt = (uint64_t *)(uintptr_t)0x6018;
+    uint64_t *gdt = (uint64_t *)(uintptr_t)0x9018;
     gdt[0] = 0;
     gdt[1] = 0x00cf9a000000ffffULL; /* 32-bit code */
     gdt[2] = 0x00cf92000000ffffULL; /* 32-bit data */
     gdt[3] = 0x00af9a000000ffffULL; /* 64-bit code */
     gdt[4] = 0x00af92000000ffffULL; /* 64-bit data */
-    volatile uint16_t *gdtr = (volatile uint16_t *)(uintptr_t)0x6040;
+    volatile uint16_t *gdtr = (volatile uint16_t *)(uintptr_t)0x9040;
     gdtr[0] = (uint16_t)(5 * 8 - 1);
-    *(volatile uint32_t *)(uintptr_t)0x6042 = 0x6018u;
-
-    volatile uint64_t *ap_info_ptr = (volatile uint64_t *)(uintptr_t)0x6060;
-    if (aegis_smp_start_mp(cr3, ap_stack_base, stack_size,
-                           info_goto_ptrs, apic_ids, ap_count) == EFI_SUCCESS) {
-        return;
-    }
-    /* Fallback: firmware MP Services unavailable; use INIT/SIPI trampoline. */
+    *(volatile uint32_t *)(uintptr_t)0x9042 = 0x9018u;
+    volatile uint64_t *ap_info_ptr = (volatile uint64_t *)(uintptr_t)0x9060;
     volatile uint32_t *icr_hi = (volatile uint32_t *)(uintptr_t)0xfee00310u;
     volatile uint32_t *icr_lo = (volatile uint32_t *)(uintptr_t)0xfee00300u;
     for (uint64_t i = 0; i < ap_count; i++) {
@@ -798,17 +622,15 @@ void aegis_smp_start_aps(uint64_t cr3, uint64_t ap_stack_base, uint64_t stack_si
         uint32_t dest = (apic_ids[i] & 0xffu) << 24;
         *icr_hi = dest;
         *icr_lo = 0x00004500u; /* INIT */
-        aegis_stall_us(10000);
+        aegis_io_delay(10000);
         *icr_hi = dest;
-        *icr_lo = 0x00004600u | (0x7000u >> 12); /* SIPI vector 7 */
-        aegis_stall_us(200);
+        *icr_lo = 0x00004600u | (0x8000u >> 12); /* SIPI vector 8 */
+        aegis_io_delay(10000);
         *icr_hi = dest;
-        *icr_lo = 0x00004600u | (0x7000u >> 12);
+        *icr_lo = 0x00004600u | (0x8000u >> 12);
     }
-    /* Let APs finish real->long mode transition and enter the park loop. */
-    aegis_stall_us(10000);
+    aegis_io_delay(10000);
 }
-
 void aegis_quiesce_interrupts(void) {
     /* Mask all legacy 8259 PIC IRQs. */
     __asm__ volatile("movb $0xff, %0" : : "m"(*(volatile uint8_t *)0x21));

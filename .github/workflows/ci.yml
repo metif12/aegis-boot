@@ -56,6 +56,7 @@ jobs:
       - name: x86_64 SMP, chainload, UKI, rev6, negative tests
         run: |
           bash tools/qemu_x64_smp_test.sh
+          bash tools/qemu_x64_smp_probe_test.sh
           bash tools/qemu_mb2_test.sh
           bash tools/qemu_chain_test.sh
           bash tools/qemu_uki_test.sh

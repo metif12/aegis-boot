@@ -60,6 +60,9 @@ clang -target x86_64-none-elf -ffreestanding -nostdlib -c tests/mb2_kernel.S \
     -o build/mb2_kernel.o
 ld.lld -T tests/mb2_kernel.ld -o build/mb2_kernel.elf build/mb2_kernel.o
 
+clang -target x86_64-none-elf -ffreestanding -nostdlib -c tests/smp_probe.S -o build/smp_probe.o
+ld.lld -T tests/limine_probe.ld -o build/smp_probe.elf build/smp_probe.o
+
 # Limine SMP AP wake probe.
 
 

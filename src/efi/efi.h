@@ -330,9 +330,9 @@ void aegis_enter_kernel_hhdm(uint64_t entry, uint64_t cr3, uint64_t hhdm,
                              uint64_t stack_top);
 void aegis_enter_mb2(uint64_t entry, uint64_t cr3, uint64_t stack_top,
                      uint64_t mbi_phys);
-void aegis_smp_start_aps(uint64_t cr3, uint64_t ap_stack_base, uint64_t stack_size,
-                         const uint64_t *info_goto_ptrs, const uint32_t *apic_ids,
-                         uint64_t ap_count, uint64_t hhdm_offset);
+void aegis_smp_wake_aps(uint64_t cr3, uint64_t ap_stack_base, uint64_t stack_size,
+                        const uint64_t *info_goto_ptrs, const uint32_t *apic_ids,
+                        uint64_t ap_count);
 /* Versioned narrow API exposed to signed addons via UEFI LocateProtocol.
  * Addons cannot call arbitrary Layer 0 internals or parse untrusted text in
  * the authenticated path; they can only choose among policy-approved slots. */

@@ -13,7 +13,8 @@ fn C.aegis_boot_read_optional(path &u8, size &u64) u64
 fn C.aegis_enum_dir(dir &u8, out_names &u8, name_cap u64, out_lens &u32, max_names u64) u64
 fn C.aegis_enter_kernel_hhdm(entry u64, cr3 u64, hhdm u64, stack_top u64)
 fn C.aegis_enter_mb2(entry u64, cr3 u64, stack_top u64, mbi_phys u64)
-fn C.aegis_smp_start_aps(cr3 u64, ap_stack_base u64, stack_size u64, info_goto_ptrs &u64, apic_ids &u32, ap_count u64, hhdm_offset u64)
+fn C.aegis_smp_wake_aps(cr3 u64, ap_stack_base u64, stack_size u64, info_goto_ptrs &u64, apic_ids &u32, ap_count u64)
+
 fn C.aegis_smp_start_aps_a64(root u64, ap_stack_base u64, stack_size u64, info_goto_ptrs &u64, mpidrs &u32, ap_count u64, hhdm_offset u64)
 fn C.aegis_enter_kernel_a64(entry u64, root u64, stack_top u64)
 fn C.aegis_quiesce_interrupts()
@@ -1387,11 +1388,6 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 			C.aegis_smp_start_aps_a64(pt_root, stack_base, requested_stack_size,
 				unsafe { &info_goto_ptrs[0] }, unsafe { &apic_ids[0] }, ap_count, hhdm_offset)
 		}
-	} $else {
-		if ap_count > 0 {
-			C.aegis_smp_start_aps(pt_root, stack_base, requested_stack_size,
-				unsafe { &info_goto_ptrs[0] }, unsafe { &apic_ids[0] }, ap_count, hhdm_offset)
-		}
 	}
 
 	// 7. Print diagnostics, then refresh the memory map as the very last UEFI
@@ -1460,7 +1456,13 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 	C.aegis_write64(efi_memmap_resp + 24, desc_size)
 	C.aegis_write64(efi_memmap_resp + 32, u64(desc_version))
 
-	// 9. Quiesce firmware interrupts and jump to the kernel.
+	// 9. Wake APs after EBS, quiesce firmware interrupts, jump to kernel.
+	$if !aegis_arm64 ? {
+		if ap_count > 0 {
+			C.aegis_smp_wake_aps(pt_root, stack_base, requested_stack_size,
+				unsafe { &info_goto_ptrs[0] }, unsafe { &apic_ids[0] }, ap_count)
+		}
+	}
 	C.aegis_quiesce_interrupts()
 	$if aegis_arm64 ? {
 		C.aegis_enter_kernel_a64(handoff_entry, pt_root, stack_top)

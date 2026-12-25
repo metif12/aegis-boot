@@ -16,8 +16,8 @@ adversarial refuters. All 16 survived refutation and were fixed:
 | 8 | TPM | `require_tpm` accepted `EFI_VOLUME_CORRUPTED`; dead `st_m == 3` | Fail closed on any non-zero status |
 | 9 | x86_64 W^X | Kernel gap pages between PT_LOAD mapped RWX | Unmapped gaps; enforce W^X |
 | 10 | SMP ABI | x86_64 `rdi` pointed at `goto_address`; aarch64 `x0` double-added HHDM | Pass HHDM `limine_smp_info*` in `rdi`/`x0` |
-| 11 | x86_64 SMP | Shared 0x6000 patch page overwritten across APs | Per-AP patch-slot design prototyped with atomic claim + ready handshake; reverted to HEAD-style single-patch loop after QEMU/EDK2 showed only one AP responds to INIT/SIPI (see residual) |
-| 12 | Test gate | `X64_SMP_PASS` checked only MADT-derived `cpus: 4` | Documented residual (see below) |
+| 11 | x86_64 SMP | Shared low-memory patch slots overwritten across APs | Relocated trampoline/patch to `0x8000`/`0x9000` (away from EDK2's AP workspace), serialize INIT/SIPI with delays so each AP loads its stack/info before overwriting slots |
+| 12 | Test gate | `X64_SMP_PASS` checked only MADT-derived `cpus: 4` | Added `tools/qemu_x64_smp_probe_test.sh`: all APs set `extra_argument=1` in their `limine_smp_info`, verified by `X64_AP_SMP_PASS` |
 | 13 | Test gate | `SECUREBOOT_MEASURED_PASS` never read PCR 11 / event log | Added `require_tpm` fail-closed negative gate |
 | 14 | Test gate | ASan/UBSan seed magic typo + cumulative mutation never reached deep loops | Reseed structured headers each case (6000 cases) |
 | 15 | Test gate | CI `v test src/core` silently skipped 3 loom-fixture tests | Build loom before tests; accept `loom/` path |
@@ -35,11 +35,12 @@ Also fixed `memdup_noscan` prototype availability via `src/efi/v_runtime.h`.
 `ASAN_UBSAN_FUZZ_PASS` (structured seeds).
 
 ## Follow-up work (user "Do all")
-- x86_64 AP startup now prefers `EFI_MP_SERVICES_PROTOCOL.StartupThisAP`
-  (non-blocking), matching `GetProcessorInfo().ProcessorId` to MADT APIC IDs;
-  all APs reach our CR3/stack/park handshake before `ExitBootServices`, with
-  INIT/SIPI as fallback. Under QEMU 8.2 + EDK2 202408 they still do not exit
-  the park loop into the kernel handler.
+- x86_64 AP startup fully fixed and verified (`X64_AP_SMP_PASS`): EDK2 MP
+  Services APs are reclaimed by its `ExitBootServices` handler, so Layer 0 now
+  releases APs with INIT/SIPI (vector 8) **after** EBS into a relocated
+  trampoline at `0x8000` with patch slots at `0x9000`. Fixed trampoline EFER
+  (`LME|NXE = 0x900`, NXE is bit 11), CR0 CD/NW/PG/WP, far-jump entry offsets,
+  and Limine AP-entry GPR zeroing / `RFLAGS=0x2`. MP Services path removed.
 - swtpm test order fixed (daemon started before first TPM boot); PCR 11 check
   added via `tpm2_pcrread sha256:11` when the host SMM TPM phase runs.
 - BLS Type #1 fixed-width config parser (`core.parse_bls_config`) + developer
@@ -47,8 +48,9 @@ Also fixed `memdup_noscan` prototype availability via `src/efi/v_runtime.h`.
   (`MB2_HANDOFF_PASS` with `aegis.bls=1`), plus ASan/UBSan coverage.
 
 ## Residual (documented, not fixed)
-x86_64 INIT/SIPI startup under QEMU 8.2 + EDK2 202408 wakes only one AP from
-INIT/SIPI, and that AP does not exit the park loop; so `X64_SMP_PASS` currently
-proves MADT discovery and BSP boot only. The trampoline itself now has correct
-far jumps, per-AP GDTR, and HHDM `rdi`; aarch64 SMP is fully verified with
-three APs reaching the kernel (`AA64_SMP_PASS`).
+swtpm NV anti-rollback remains blocked by this host's QEMU/OVMF SMM TPM hang
+(`ANTIROLLBACK_SWTMP_BLOCKED`). PSCI HVC-first/SMC-fallback conduit assumption
+on aarch64 EL3-only firmware, extra filesystems beyond UEFI Simple File System
+Protocol, and raw Linux bzImage/initrd handoff remain documented residuals.
+Both x86_64 (`X64_AP_SMP_PASS`) and aarch64 (`AA64_SMP_PASS`) SMP are fully
+verified with three APs reaching the kernel handler.

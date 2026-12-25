@@ -11,12 +11,17 @@ configuration table GUID to RSDP → XSDT/RSDT → `APIC` table (MADT header is
 ## Bringup
 
 `src/efi/ap_trampoline.S` is hand-encoded machine code copied to physical
-`0x7000` and entered via Local APIC INIT + two SIPIs (vector 7). It loads its
-own GDTR from `0x6040` (GDTR is per-CPU), transitions real → 32-bit protected →
-64-bit long mode using a flat GDT at `0x6018` and the BSP's CR3, loads its
-per-AP stack and `limine_smp_info.goto_address` pointer from per-AP 32-byte
-slots starting at `0x6000`, and parks in a `pause` loop until the kernel
-atomically writes `goto_address`, passing the HHDM `limine_smp_info*` in `rdi`.
+`0x8000` and entered via Local APIC INIT + two SIPIs (vector 8) **after**
+`ExitBootServices`. It loads its own GDTR from `0x9040` (GDTR is per-CPU),
+transitions real → 32-bit protected → 64-bit long mode using a flat GDT at
+`0x9018`, our CR3 and `EFER.LME|NXE` (`0x900`), loads its per-AP stack and
+`limine_smp_info.goto_address` pointer from low-memory slots at `0x9000`, and
+parks in a `pause` loop until the kernel atomically writes `goto_address`,
+zeroes all GPRs except `rdi` (HHDM `limine_smp_info*`), sets `RFLAGS=0x2`, and
+jumps into the kernel AP handler. Relocating the trampoline/patch area away
+from `0x6000`/`0x7000` avoids EDK2's own AP workspace; delaying AP release
+until after EBS avoids EDK2 MP Services reclaiming firmware-started APs into
+its HLT park loop during `ExitBootServices`.
 
 The raw-byte encoding avoids COFF/x86_64 assembler limitations with
 `.code16`/`.code32` mixed-mode code and keeps the trampoline free of runtime
@@ -25,18 +30,19 @@ relocations.
 ## Verification
 
 `tools/qemu_x64_smp_test.sh` boots `loom` under QEMU with `-smp 4` and checks
-`cpus: 4` plus successful boot (`pmm: free pages:`). Result: `X64_SMP_PASS`.
-`src/core/acpi_test.v` covers MADT parsing including disabled CPUs, x2APIC
-entries, truncation, and malformed entry lengths.
+`cpus: 4` plus successful boot (`pmm: free pages:`): `X64_SMP_PASS`.
+`tools/qemu_x64_smp_probe_test.sh` boots a minimal Limine SMP probe kernel that
+writes `goto_address` for every AP; each AP sets `extra_argument = 1` in its
+`limine_smp_info`, and the BSP waits for all APs before printing `SMP_OK`:
+`X64_AP_SMP_PASS`. `src/core/acpi_test.v` covers MADT parsing including
+disabled CPUs, x2APIC entries, truncation, and malformed entry lengths.
 
-Residual (from adversarial review round 1, docs/18-adversarial-review.md):
-`aegis_smp_start_aps` now prefers firmware-cooperative
-`EFI_MP_SERVICES_PROTOCOL.StartupThisAP` (non-blocking), switching each AP to
-our CR3 and dedicated stack and waiting for all APs to reach the park loop
-before `ExitBootServices`; INIT/SIPI remains the fallback. Under QEMU 8.2 +
-EDK2 202408 all APs report ready, but they do not exit the park loop to enter
-the kernel AP handler, so `X64_SMP_PASS` currently proves MADT discovery and
-BSP boot only. aarch64 SMP is fully verified.
+Root causes fixed from adversarial review round 1 (docs/18): EDK2's
+`ExitBootServices` handler reclaims MP Services APs into its own HLT loop;
+`0x6000`/`0x7000` collides with EDK2's AP workspace; the trampoline omitted
+`EFER.NXE` (bit 11, `0x800`), causing #PF on NX kernel `.rodata`; CR0 needed
+CD/NW cleared; and the hand-encoded far jumps had to match relocated entry
+offsets. aarch64 SMP is also fully verified (`AA64_SMP_PASS`).
 
 ## AArch64 (PSCI CPU_ON + MADT GICC)
 
