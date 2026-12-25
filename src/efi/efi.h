@@ -312,6 +312,7 @@ uint64_t aegis_boot_get_memmap(uint64_t *size, void *map, uint64_t *map_key,
                               uint64_t *desc_size, uint32_t *desc_version);
 uint64_t aegis_boot_exit(uint64_t map_key);
 uint64_t aegis_boot_read_file(char *ascii_path, uint64_t *size);
+uint64_t aegis_boot_read_optional(char *ascii_path, uint64_t *size);
 uint64_t aegis_enum_dir(char *ascii_dir, char *out_names, uint64_t name_cap,
                         uint32_t *out_lens, uint64_t max_names);
 uint32_t aegis_bsp_lapic_id(void);
@@ -320,11 +321,14 @@ typedef struct {
     uint64_t cr3;
     uint64_t gdt_desc;
     uint64_t stack_top;
+    uint64_t mbi;
 } aegis_handoff_args;
 void aegis_handoff_x86_64(const aegis_handoff_args *args);
 uint64_t aegis_gdt_descriptor(void);
 void aegis_enter_kernel_hhdm(uint64_t entry, uint64_t cr3, uint64_t hhdm,
                              uint64_t stack_top);
+void aegis_enter_mb2(uint64_t entry, uint64_t cr3, uint64_t stack_top,
+                     uint64_t mbi_phys);
 void aegis_smp_start_aps(uint64_t cr3, uint64_t ap_stack_base, uint64_t stack_size,
                          const uint64_t *info_goto_ptrs, const uint32_t *apic_ids,
                          uint64_t ap_count);

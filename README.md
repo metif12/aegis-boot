@@ -53,7 +53,8 @@ addons, so they add breadth without enlarging the authenticated attack surface.
 - [x] P3: signed addon ABI (manifest-pinned digest, firmware Authenticode,
   versioned payload-selection protocol) + signed graphical GOP menu addon
   (`MENU_ADDON_PASS`)
-- [ ] P3: BLS Type #1 config/linux/initrd loader, Multiboot2
+- [x] P3: developer-mode Multiboot2 (x86_64 long mode, `MB2_HANDOFF_PASS`)
+- [ ] P3: BLS Type #1 config/linux/initrd loader
 - [x] P4: deterministic host parser fuzz corpus + manifest tamper property
 - [x] P4: reproducible GitHub Actions CI (pinned V 0.5.3 `weekly.2026.50`,
   dual-arch PE link, all QEMU/OVMF and Secure Boot gates)

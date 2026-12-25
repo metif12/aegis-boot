@@ -9,8 +9,10 @@ fn C.aegis_boot_alloc_pool(bytes u64) u64
 fn C.aegis_boot_get_memmap(size &u64, map voidptr, map_key &u64, desc_size &u64, desc_version &u32) u64
 fn C.aegis_boot_exit(map_key u64) u64
 fn C.aegis_boot_read_file(path &u8, size &u64) u64
+fn C.aegis_boot_read_optional(path &u8, size &u64) u64
 fn C.aegis_enum_dir(dir &u8, out_names &u8, name_cap u64, out_lens &u32, max_names u64) u64
 fn C.aegis_enter_kernel_hhdm(entry u64, cr3 u64, hhdm u64, stack_top u64)
+fn C.aegis_enter_mb2(entry u64, cr3 u64, stack_top u64, mbi_phys u64)
 fn C.aegis_smp_start_aps(cr3 u64, ap_stack_base u64, stack_size u64, info_goto_ptrs &u64, apic_ids &u32, ap_count u64)
 fn C.aegis_smp_start_aps_a64(root u64, ap_stack_base u64, stack_size u64, info_goto_ptrs &u64, mpidrs &u32, ap_count u64, hhdm_offset u64)
 fn C.aegis_enter_kernel_a64(entry u64, root u64, stack_top u64)
@@ -80,6 +82,8 @@ const chain_path = [
 	u8(73),
 	u8(0),
 ]! // "\EFI\AEGIS\CHAIN.EFI\0"
+const mb2_path = [u8(92), u8(109), u8(98), u8(50), u8(46), u8(101), u8(108), u8(102), u8(0)]! // "\mb2.elf\0"
+const mb2_bootloader_name = [u8(65), u8(101), u8(103), u8(105), u8(115), u8(0)]! // "Aegis\0"
 const addon_path = [
 	u8(92),
 	u8(69),
@@ -488,6 +492,82 @@ fn emit_mem_entry(mut entries &[max_entries]MemEntry, mut count &u64, base u64, 
 	}
 }
 
+fn mb2_mem_type(@type u64) u32 {
+	if @type == core.memmap_usable {
+		return core.mb2_mem_available
+	}
+	if @type == core.memmap_acpi_reclaimable {
+		return core.mb2_mem_acpi_reclaimable
+	}
+	if @type == core.memmap_acpi_nvs {
+		return core.mb2_mem_acpi_nvs
+	}
+	if @type == core.memmap_bad_memory {
+		return core.mb2_mem_bad
+	}
+	return core.mb2_mem_reserved
+}
+
+// Build the Multiboot2 information structure in caller-provided low memory.
+// Returns total_size; the physical address is the buffer itself.
+fn build_mb2_info(buf &u8, cap u64, entries &[max_entries]MemEntry, count u64, cmdline &u8) u64 {
+	mut off := u64(8) // header: total_size + reserved
+	mut cmdlen := u64(0)
+	for cmdlen < 4096 && unsafe { cmdline[cmdlen] } != 0 {
+		cmdlen++
+	}
+	mut tag_size := core.mb2_align8(8 + cmdlen + 1)
+	if off + tag_size > cap {
+		C.aegis_fail(0x4f, cap)
+	}
+	core.mb2_tag_header(buf, cap, off, core.mb2_tag_cmdline, u32(tag_size))
+	for i := u64(0); i < cmdlen; i++ {
+		unsafe {
+			buf[off + 8 + i] = cmdline[i]
+		}
+	}
+	for i := cmdlen; i < tag_size - 8; i++ {
+		unsafe {
+			buf[off + 8 + i] = 0
+		}
+	}
+	off += tag_size
+
+	tag_size = 16
+	core.mb2_tag_header(buf, cap, off, core.mb2_tag_bootloader_name, u32(tag_size))
+	for i := u64(0); i < 8; i++ {
+		unsafe {
+			buf[off + 8 + i] = if i < mb2_bootloader_name.len { mb2_bootloader_name[i] } else { 0 }
+		}
+	}
+	off += tag_size
+
+	tag_size = 16 + count * 24
+	if off + tag_size + 8 > cap {
+		C.aegis_fail(0x4f, cap)
+	}
+	core.mb2_tag_header(buf, cap, off, core.mb2_tag_mmap, u32(tag_size))
+	core.mb2_write32(buf, cap, off + 8, 24) // entry_size
+	core.mb2_write32(buf, cap, off + 12, 0) // entry_version
+	for i := u64(0); i < count; i++ {
+		mut e := MemEntry{}
+		unsafe {
+			e = entries[i]
+		}
+		slot := off + 16 + i * 24
+		core.mb2_write64(buf, cap, slot, e.base)
+		core.mb2_write64(buf, cap, slot + 8, e.size)
+		core.mb2_write32(buf, cap, slot + 16, mb2_mem_type(e.@type))
+		core.mb2_write32(buf, cap, slot + 20, 0)
+	}
+	off += tag_size
+	core.mb2_tag_header(buf, cap, off, core.mb2_tag_end, 8)
+	off += 8
+	core.mb2_write32(buf, cap, 0, u32(off))
+	core.mb2_write32(buf, cap, 4, 0)
+	return off
+}
+
 // Discover enabled Local APIC IDs from ACPI RSDP -> XSDT/RSDT -> MADT.
 fn discover_aps(bsp_id u64, mut apic_ids &[core.max_cpus]u32, mut ap_count &u64) {
 	unsafe {
@@ -779,8 +859,22 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 	}
 
 	// 1. Load the kernel ELF from the ESP via UEFI Simple File System Protocol.
+	// Developer mode also accepts a Multiboot2 kernel at \mb2.elf, gated by a
+	// valid Multiboot2 header; authenticated mode only loads the manifest kernel.
+	mut mb2_mode := false
 	mut file_size := u64(0)
-	file_addr := C.aegis_boot_read_file(unsafe { &kernel_path[0] }, &file_size)
+	mut file_addr := u64(0)
+	$if !aegis_arm64 ? {
+		if !authenticated {
+			file_addr = C.aegis_boot_read_optional(unsafe { &mb2_path[0] }, &file_size)
+			if file_addr != 0 {
+				mb2_mode = core.has_mb2_header(unsafe { &u8(file_addr) }, file_size)
+			}
+		}
+	}
+	if file_addr == 0 {
+		file_addr = C.aegis_boot_read_file(unsafe { &kernel_path[0] }, &file_size)
+	}
 	if file_addr == 0 {
 		C.aegis_fail(0x10, 0)
 	}
@@ -869,7 +963,7 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 	// 3. Scan Limine requests in the loaded kernel image.
 	mut discovered := [core.max_discovered]core.LimineDiscovered{}
 	req_count := core.scan_limine_requests(unsafe { &u8(file_addr) }, file_size, mut &discovered)
-	if req_count <= 0 {
+	if req_count < 0 || (!mb2_mode && req_count == 0) {
 		C.aegis_fail(0x16, u64(req_count))
 	}
 	mut requested_stack_size := u64(65536)
@@ -1215,6 +1309,14 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 		C.aegis_fail(0x1c, stack_pages)
 	}
 	stack_top := (stack_base + requested_stack_size) & ~u64(15)
+	mut mb2_buf := u64(0)
+	$if aegis_arm64 ? {
+		_ = mb2_buf
+	} $else {
+		if mb2_mode {
+			mb2_buf = alloc_pages(8) // 32 KiB for the Multiboot2 info structure
+		}
+	}
 	$if aegis_arm64 ? {
 		if ap_count > 0 {
 			C.aegis_smp_start_aps_a64(pt_root, stack_base, requested_stack_size,
@@ -1298,6 +1400,18 @@ pub fn aegis_main(image_handle voidptr, system_table voidptr) u64 {
 	$if aegis_arm64 ? {
 		C.aegis_enter_kernel_a64(handoff_entry, pt_root, stack_top)
 	} $else {
+		$if !aegis_arm64 ? {
+			if mb2_mode {
+				// build_mb2_info runs before CR3 is switched to our page tables,
+				// so the identity-mapped physical cmdline pointer is used here.
+				mb2_total := build_mb2_info(unsafe { &u8(mb2_buf) }, 8 * page_size,
+					&entries, count, unsafe { &msg_empty_cmdline[0] })
+				if mb2_total == 0 {
+					C.aegis_fail(0x4f, 0)
+				}
+				C.aegis_enter_mb2(handoff_entry, pt_root, stack_top, mb2_buf)
+			}
+		}
 		C.aegis_enter_kernel_hhdm(handoff_entry, pt_root, hhdm_offset, stack_top)
 	}
 	wait_forever()

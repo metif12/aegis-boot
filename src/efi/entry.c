@@ -205,6 +205,10 @@ static uint64_t aegis_read_optional(char *ascii_path, uint64_t *size) {
     return (uint64_t)(uintptr_t)buffer;
 }
 
+uint64_t aegis_boot_read_optional(char *ascii_path, uint64_t *size) {
+    return aegis_read_optional(ascii_path, size);
+}
+
 uint64_t aegis_boot_read_file(char *ascii_path, uint64_t *size) {
     uint64_t addr = aegis_read_optional(ascii_path, size);
     if (addr == 0) {
@@ -491,9 +495,83 @@ void aegis_handoff_x86_64(const aegis_handoff_args *args) {
 void aegis_enter_kernel_hhdm(uint64_t entry, uint64_t cr3, uint64_t hhdm,
                              uint64_t stack_top) {
     (void)hhdm;
-    aegis_handoff_args args = { entry, cr3, aegis_gdt_descriptor(), stack_top };
+    aegis_handoff_args args = { entry, cr3, aegis_gdt_descriptor(), stack_top, 0 };
     void (*trampoline)(const aegis_handoff_args *) =
         (void (*)(const aegis_handoff_args *))((uintptr_t)&aegis_handoff_x86_64);
+    trampoline(&args);
+}
+
+/* Multiboot2 arch 4 (x86_64) handoff: long mode with identity paging,
+ * eax=0xe85250d6, ebx=4, ecx=checksum, edx=physical MBI2 address. */
+void aegis_handoff_mb2_x86_64(const aegis_handoff_args *args) {
+    __asm__ volatile(
+        "movq (%0), %%r8\n\t"
+        "movq 8(%0), %%r9\n\t"
+        "movq 16(%0), %%r10\n\t"
+        "movq 24(%0), %%r11\n\t"
+        "cli\n\t"
+        "movl $0xc0000080, %%ecx\n\t"
+        "rdmsr\n\t"
+        "orl $0x900, %%eax\n\t"
+        "wrmsr\n\t"
+        "movq %%cr0, %%rax\n\t"
+        "orq $0x10000, %%rax\n\t"
+        "movq %%rax, %%cr0\n\t"
+        "movq %%cr4, %%rax\n\t"
+        "orq $0x20, %%rax\n\t"
+        "movq %%rax, %%cr4\n\t"
+        "movq %%r9, %%cr3\n\t"
+        "lgdt (%%r10)\n\t"
+        "movl $0x30, %%eax\n\t"
+        "movw %%ax, %%ds\n\t"
+        "movw %%ax, %%es\n\t"
+        "movw %%ax, %%ss\n\t"
+        "movw %%ax, %%fs\n\t"
+        "movw %%ax, %%gs\n\t"
+        "xorl %%eax, %%eax\n\t"
+        "movl $0xc0000100, %%ecx\n\t"
+        "wrmsr\n\t"
+        "movl $0xc0000101, %%ecx\n\t"
+        "wrmsr\n\t"
+        "movq %%r11, %%rsp\n\t"
+        "pushq $0x28\n\t"
+        "pushq %%r8\n\t"
+        /* Multiboot2 magic, arch, checksum, MBI2 pointer (rdx clobbered by rdmsr above). */
+        "movq 32(%0), %%rdx\n\t"
+        "movl $0xe85250d6, %%eax\n\t"
+        "movl $4, %%ebx\n\t"
+        "movl %%edx, %%ecx\n\t"
+        "addl %%eax, %%ecx\n\t"
+        "addl %%ebx, %%ecx\n\t"
+        "negl %%ecx\n\t"
+        "xorl %%esi, %%esi\n\t"
+        "xorl %%edi, %%edi\n\t"
+        "xorq %%r8, %%r8\n\t"
+        "xorq %%r9, %%r9\n\t"
+        "xorq %%r10, %%r10\n\t"
+        "xorq %%r11, %%r11\n\t"
+        "xorq %%r12, %%r12\n\t"
+        "xorq %%r13, %%r13\n\t"
+        "xorq %%r14, %%r14\n\t"
+        "xorq %%r15, %%r15\n\t"
+        "xorq %%rbp, %%rbp\n\t"
+        "pushq $0x2\n\t"
+        "popfq\n\t"
+        "lretq\n\t"
+        :
+        : "D"(args)
+        : "rax", "rbx", "rcx", "rdx", "rsi", "rbp",
+          "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "memory"
+    );
+    for (;;) {
+    }
+}
+
+void aegis_enter_mb2(uint64_t entry, uint64_t cr3, uint64_t stack_top,
+                     uint64_t mbi_phys) {
+    aegis_handoff_args args = { entry, cr3, aegis_gdt_descriptor(), stack_top, mbi_phys };
+    void (*trampoline)(const aegis_handoff_args *) =
+        (void (*)(const aegis_handoff_args *))((uintptr_t)&aegis_handoff_mb2_x86_64);
     trampoline(&args);
 }
 

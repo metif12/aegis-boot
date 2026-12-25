@@ -54,6 +54,11 @@ clang -target x86_64-none-elf -ffreestanding -nostdlib -c tests/limine_rev6_prob
     -o build/limine_probe.o
 ld.lld -T tests/limine_probe.ld -o build/limine_probe.elf build/limine_probe.o
 
+# Developer-mode Multiboot2 fixture kernel.
+clang -target x86_64-none-elf -ffreestanding -nostdlib -c tests/mb2_kernel.S \
+    -o build/mb2_kernel.o
+ld.lld -T tests/mb2_kernel.ld -o build/mb2_kernel.elf build/mb2_kernel.o
+
 for out in BOOTX64.EFI BOOTAA64.EFI; do
     echo "=== $out ==="
     ls -l "build/$out"
