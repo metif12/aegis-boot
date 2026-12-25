@@ -49,3 +49,8 @@ the HHDM `limine_smp_info*`. No UEFI boot services are used after EBS.
 `tests/aarch64_kernel.S` requests the Limine SMP response, prints `cpus: N`,
 and has each AP print `A` after entering the kernel. `tools/qemu_aa64_kernel_test.sh`
 boots QEMU virt with `-smp 4` and asserts `AA64_HANDOFF_PASS` + `AA64_SMP_PASS`.
+
+Residual: `aegis_smp_start_aps_a64` probes PSCI_VERSION over HVC first and falls
+back to SMC only on a negative status; on EL3-only firmware where HVC is
+UNDEFINED (rather than returning an error), the HVC would raise a synchronous
+exception before the SMC fallback runs. QEMU virt EDK2 uses the HVC conduit.
