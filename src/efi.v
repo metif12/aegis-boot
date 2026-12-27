@@ -83,3 +83,29 @@ pub fn v_fixed_index_u64(index u64, len u64) u64 {
 	}
 	return index
 }
+
+// Quiesce legacy 8259 PIC IRQs.
+@[export: 'aegis_quiesce_interrupts']
+pub fn aegis_quiesce_interrupts() {
+	unsafe {
+		p1 := &u8(voidptr(0x21))
+		*p1 = 0xff
+		p2 := &u8(voidptr(0xa1))
+		*p2 = 0xff
+	}
+}
+
+// GDT descriptor (filled before handoff).
+__global g_gdt [8]u64 = [u64(0), 0x00009a000000ffff, 0x000092000000ffff, 0x00cf9a000000ffff, 0x00cf92000000ffff, 0x00a09a0000000000, 0x00a0920000000000, 0]!
+__global g_gdtr [10]u8 = [u8(0x3f), 0, 0, 0, 0, 0, 0, 0, 0, 0]!
+
+@[export: 'aegis_gdt_descriptor']
+pub fn aegis_gdt_descriptor() u64 {
+	base := u64(voidptr(&g_gdt[0]))
+	for i := 0; i < 8; i++ {
+		unsafe {
+			g_gdtr[2 + i] = u8(base >> (i * 8))
+		}
+	}
+	return u64(voidptr(&g_gdtr[0]))
+}

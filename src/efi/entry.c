@@ -393,33 +393,8 @@ uint64_t aegis_addon_run(uint64_t image_addr, uint64_t image_size,
     return (uint64_t)st;
 }
 
-/* --- x86_64 Limine GDT and handoff ----------------------------------------- */
+
 #if defined(__x86_64__)
-
-/* Null, 16-bit code/data, 32-bit code/data, 64-bit code (0x28), 64-bit data (0x30). */
-static uint64_t g_gdt[8] = {
-    0x0000000000000000ULL,
-    0x00009a000000ffffULL,
-    0x000092000000ffffULL,
-    0x00cf9a000000ffffULL,
-    0x00cf92000000ffffULL,
-    0x00a09a0000000000ULL,
-    0x00a0920000000000ULL,
-    0x0000000000000000ULL,
-};
-static uint8_t g_gdtr[10] = {
-    0x3f, 0x00, /* limit = 8*8 - 1 */
-    0, 0, 0, 0, 0, 0, 0, 0 /* base filled before handoff */
-};
-
-uint64_t aegis_gdt_descriptor(void) {
-    uint64_t base = (uint64_t)(uintptr_t)&g_gdt[0];
-    for (int i = 0; i < 8; i++) {
-        g_gdtr[2 + i] = (uint8_t)(base >> (i * 8));
-    }
-    return (uint64_t)(uintptr_t)&g_gdtr[0];
-}
-
 /* Switch to the kernel page table, load the Limine GDT, set RFLAGS=0x2,
  * clear segment bases, and jump to the kernel entry at 64-bit CS:entry.
  * Must be invoked via its HHDM virtual address, as UEFI boot services are
@@ -630,13 +605,8 @@ void aegis_smp_wake_aps(uint64_t cr3, uint64_t ap_stack_base, uint64_t stack_siz
         *icr_lo = 0x00004600u | (0x8000u >> 12);
     }
     aegis_io_delay(10000);
-}
-void aegis_quiesce_interrupts(void) {
-    /* Mask all legacy 8259 PIC IRQs. */
-    __asm__ volatile("movb $0xff, %0" : : "m"(*(volatile uint8_t *)0x21));
-    __asm__ volatile("movb $0xff, %0" : : "m"(*(volatile uint8_t *)0xa1));
-}
 
+}
 #else /* aarch64 */
 
 /* PSCI CPU_ON via HVC (QEMU virt EDK2 / hypervisor conduit), with SMC
@@ -729,9 +699,6 @@ void aegis_enter_kernel_hhdm(uint64_t entry, uint64_t cr3, uint64_t hhdm,
     (void)hhdm;
     (void)stack_top;
     aegis_fail(0x50, 0);
-}
-
-void aegis_quiesce_interrupts(void) {
 }
 
 /* Enter an AArch64 kernel at EL1 with VMSAv8-64 4 KiB translation tables,
