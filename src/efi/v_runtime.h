@@ -7,6 +7,6 @@
 #include <stdint.h>
 int v_fixed_index(int index, int len);
 uint64_t v_fixed_index_u64(uint64_t index, uint64_t len);
-void *memdup(const void *src, size_t len);
-void *memdup_noscan(const void *src, size_t len);
+void *memdup(void *src, size_t len);
+void *memdup_noscan(void *src, size_t len);
 #endif

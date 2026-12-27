@@ -1050,24 +1050,6 @@ int64_t aegis_boot_unix_time(void) {
     secs -= (int64_t)t.TimeZone * 60; // EFI TimeZone is minutes east of UTC
     return secs > 0 ? secs : 0;
 }
-
-/* Checked physical memory access helpers for V (UEFI identity mapping). */
-uint64_t aegis_read64(uint64_t addr) {
-    return *(const volatile uint64_t *)(uintptr_t)addr;
-}
-
-void aegis_write64(uint64_t addr, uint64_t value) {
-    *(volatile uint64_t *)(uintptr_t)addr = value;
-}
-
-void aegis_copy(uint64_t dest, uint64_t src, uint64_t len) {
-    memcpy((void *)(uintptr_t)dest, (const void *)(uintptr_t)src, (size_t)len);
-}
-
-void aegis_zero(uint64_t dest, uint64_t len) {
-    memset((void *)(uintptr_t)dest, 0, (size_t)len);
-}
-
 void aegis_fail(uint64_t code, uint64_t value) {
     if (g_con_out != 0) {
         CHAR16 msg[64];
@@ -1123,50 +1105,6 @@ void aegis_fail(uint64_t code, uint64_t value) {
 
 /* MSVC-ABI stack probe for large frames; UEFI provides a large fixed stack. */
 void __chkstk(void) {
-}
-
-/* V freestanding runtime helpers. Fixed-array bounds checks fail closed. */
-int v_fixed_index(int index, int len) {
-    if (index < 0 || index >= len) {
-        aegis_fail(0x40, (uint64_t)(int64_t)index);
-    }
-    return index;
-}
-
-uint64_t v_fixed_index_u64(uint64_t index, uint64_t len) {
-    if (index >= len) {
-        aegis_fail(0x41, index);
-    }
-    return index;
-}
-
-/* V's heap for escaped fixed arrays: a pre-reserved bump arena so no UEFI
- * Boot Services are ever needed after ExitBootServices. */
-static uint8_t *g_vheap;
-static size_t g_vheap_size;
-static size_t g_vheap_used;
-
-void aegis_vheap_init(uint64_t base, uint64_t size) {
-    g_vheap = (uint8_t *)(uintptr_t)base;
-    g_vheap_size = (size_t)size;
-    g_vheap_used = 0;
-}
-
-void *memdup_noscan(const void *src, size_t len);
-
-void *memdup(const void *src, size_t len) {
-    size_t aligned = (len + 15u) & ~(size_t)15u;
-    if (g_vheap == 0 || aligned > g_vheap_size - g_vheap_used) {
-        aegis_fail(0x42, len);
-    }
-    void *p = g_vheap + g_vheap_used;
-    g_vheap_used += aligned;
-    memcpy(p, src, len);
-    return p;
-}
-
-void *memdup_noscan(const void *src, size_t len) {
-    return memdup(src, len);
 }
 
 /* Minimal libc subset for V's freestanding C output. */
