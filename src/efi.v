@@ -96,7 +96,8 @@ pub fn aegis_quiesce_interrupts() {
 }
 
 // GDT descriptor (filled before handoff).
-__global g_gdt [8]u64 = [u64(0), 0x00009a000000ffff, 0x000092000000ffff, 0x00cf9a000000ffff, 0x00cf92000000ffff, 0x00a09a0000000000, 0x00a0920000000000, 0]!
+__global g_gdt [8]u64 = [u64(0), 0x00009a000000ffff, 0x000092000000ffff, 0x00cf9a000000ffff,
+	0x00cf92000000ffff, 0x00a09a0000000000, 0x00a0920000000000, 0]!
 __global g_gdtr [10]u8 = [u8(0x3f), 0, 0, 0, 0, 0, 0, 0, 0, 0]!
 
 @[export: 'aegis_gdt_descriptor']
